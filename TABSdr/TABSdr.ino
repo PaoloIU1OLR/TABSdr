@@ -1,8 +1,10 @@
 // =============================================================================
-//  KiwiSdr - ricevitore HF online (rete KiwiSDR) per M5Stack Tab5
+//  TABSdr - ricevitore HF via internet per M5Stack Tab5
+//  Si collega ai ricevitori web pubblici compatibili con il protocollo KiwiSDR.
+//  Progetto indipendente, non affiliato ne' approvato dai produttori di KiwiSDR.
 //  IU1OLR - uso radioamatoriale: bande HF, SSB/CW, decoder CW integrato.
 //
-//  Basato su ADV SDR (Cardputer ADV) per il protocollo KiwiSDR e su
+//  Basato su ADV SDR (Cardputer ADV) per il protocollo dei ricevitori web e su
 //  OLR Suite Tab5 (WiFi dalla stessa SD, decoder CW di CW Assist).
 //
 //  Scheda: M5Stack Tab5 (core m5stack:esp32 3.3.x), PSRAM abilitata,
@@ -22,8 +24,8 @@
 #include <utility>
 #include "app_config.h"
 #include "settings.h"
-#include "kiwi_client.h"
-#include "kiwi_list.h"
+#include "sdr_client.h"
+#include "rx_list.h"
 #include "splash_image.h"
 #include "freertos/queue.h"
 
@@ -120,15 +122,15 @@ static void applyRotation() {
 // ----------------------------------------------------------------------------
 //  Avvio: splash + WiFi
 // ----------------------------------------------------------------------------
-static void splashStatus(const char *msg, uint32_t col = 0x283446) {
-  const uint32_t bg = 0xF6F5F0;   // stesso colore di fondo dell'immagine
-  D.fillRect(740, 600, SW - 740, 60, bg);
-  textAt(msg, 748, 630, &fonts::FreeSans12pt7b, col, bg, textdatum_t::middle_left);
+static void splashStatus(const char *msg, uint32_t col = Col::TEXT) {
+  const uint32_t bg = Col::BG;   // stesso colore di fondo dell'immagine
+  D.fillRect(560, 90, SW - 580, 50, bg);
+  textAt(msg, 566, 115, &fonts::FreeSans12pt7b, col, bg, textdatum_t::middle_left);
 }
 
 static void drawSplash() {
   D.drawJpg(kSplashJpg, kSplashJpgLen, 0, 0);
-  textAt("v" APP_VERSION, SW - 20, SH - 16, &fonts::FreeSans9pt7b, 0x7E8A93, 0xF6F5F0, textdatum_t::bottom_right);
+  textAt("v" APP_VERSION, SW - 20, 20, &fonts::FreeSans9pt7b, Col::DIM, Col::BG, textdatum_t::top_right);
 }
 
 // Prova le reti note e visibili, dalla piu' forte. Note = quelle salvate da
@@ -1153,7 +1155,7 @@ void setup() {
   M5.begin(cfg);
   Serial.begin(115200);
   delay(100);
-  Serial.println("KiwiSdr Tab5 " APP_VERSION);
+  Serial.println("TABSdr " APP_VERSION);
 
   settingsLoad();
   applyRotation();
@@ -1179,7 +1181,7 @@ void setup() {
     delay(1200);
   } else {
     ok = wifiConnectBest();
-    splashStatus(ok ? T("WiFi connesso", "WiFi connected") : T("WiFi non connesso", "WiFi not connected"), ok ? 0x2E8B57 : Col::ERR);
+    splashStatus(ok ? T("WiFi connesso", "WiFi connected") : T("WiFi non connesso", "WiFi not connected"), ok ? Col::OK : Col::ERR);
     delay(ok ? 500 : 2000);
   }
 

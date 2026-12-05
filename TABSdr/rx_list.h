@@ -1,4 +1,4 @@
-// KiwiSdr - kiwi_list.h
+// TABSdr - rx_list.h
 // Elenco pubblico dei ricevitori KiwiSDR, scaricato da http://kiwisdr.com/public/
 // (la stessa pagina da cui rx.linkfanel.net costruisce la sua mappa).
 // Formato della pagina (vedi kiwisdr_com-parse del progetto "dyatlov"):
@@ -20,7 +20,7 @@
 #include "app_config.h"
 
 #define PUB_MAX 1500
-#define PUB_CACHE "/kiwisdr_list.txt"
+#define PUB_CACHE "/tabsdr_list.txt"
 #define PUB_URL "http://kiwisdr.com/public/"
 
 struct PubRx {
@@ -180,7 +180,7 @@ inline int pubDownload(void (*progress)(int)) {
     if (!ok) return -1;
     http.setTimeout(15000);
     http.setFollowRedirects(HTTPC_DISABLE_FOLLOW_REDIRECTS);
-    http.setUserAgent("KiwiSdr-Tab5/" APP_VERSION " (IU1OLR)");
+    http.setUserAgent("TABSdr/" APP_VERSION " (IU1OLR)");
     http.collectHeaders(hdrs, 1);
     code = http.GET();
     Serial.printf("[list] GET %s -> %d\n", url.c_str(), code);

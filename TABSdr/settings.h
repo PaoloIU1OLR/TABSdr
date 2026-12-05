@@ -1,12 +1,12 @@
-// KiwiSdr - settings.h
+// TABSdr - settings.h
 // Lettura/scrittura impostazioni su SD.
 //  - Reti WiFi: lette (solo lettura) da /suite_config.txt, lo stesso file
 //    della OLR Suite Tab5/Cardputer (chiavi WIFIn_SSID / WIFIn_PASS), cosi'
-//    non si reinserisce nulla. KiwiSdr non scrive mai quel file.
-//  - Impostazioni proprie: /kiwisdr_tab5.txt (chiave=valore, una per riga),
-//    comprese le reti WiFi aggiunte dalla pagina WiFi di KiwiSdr, scritte con
+//    non si reinserisce nulla. TABSdr non scrive mai quel file.
+//  - Impostazioni proprie: /tabsdr.txt (chiave=valore, una per riga),
+//    comprese le reti WiFi aggiunte dalla pagina WiFi di TABSdr, scritte con
 //    la STESSA sintassi della Suite (WIFIn_SSID / WIFIn_PASS) ma in questo
-//    file separato: chi installa solo KiwiSdr configura il WiFi da qui.
+//    file separato: chi installa solo TABSdr configura il WiFi da qui.
 
 #pragma once
 #include <SD.h>
@@ -14,7 +14,8 @@
 
 #define SUITE_CFG_PATH "/suite_config.txt"
 #define SUITE_CFG_OLD  "/OLR_TAB5/config.txt"
-#define APP_CFG_PATH   "/kiwisdr_tab5.txt"
+#define APP_CFG_PATH   "/tabsdr.txt"
+#define APP_CFG_OLD    "/kiwisdr_tab5.txt"   // nome usato fino alla v0.3: letto una volta e poi riscritto col nome nuovo
 #define MAX_WIFI 4
 
 struct WifiCred { String ssid, pass; };
@@ -23,7 +24,7 @@ struct FavHost { String name, host; uint16_t port = 8073; };
 
 struct AppSettings {
   WifiCred wifi[MAX_WIFI];   // reti lette dalla OLR Suite (sola lettura)
-  WifiCred own[MAX_WIFI];    // reti salvate da KiwiSdr (pagina WiFi), la piu' recente per prima
+  WifiCred own[MAX_WIFI];    // reti salvate da TABSdr (pagina WiFi), la piu' recente per prima
   bool sdOk = false;
 
   uint8_t volume = 160;
@@ -131,23 +132,23 @@ inline void settingsLoad() {
   File f = SD.open(suitePath, FILE_READ);
   if (f) { parseLines(f, suiteKV); f.close(); Serial.printf("[cfg] reti WiFi lette da %s\n", suitePath); }
   else Serial.println("[cfg] file della Suite non trovato: nessuna rete WiFi nota");
-  File g = SD.open(APP_CFG_PATH, FILE_READ);
-  if (g) { parseLines(g, appKV); g.close(); Serial.println("[cfg] impostazioni KiwiSdr lette"); }
+  File g = SD.open(SD.exists(APP_CFG_PATH) ? APP_CFG_PATH : APP_CFG_OLD, FILE_READ);
+  if (g) { parseLines(g, appKV); g.close(); Serial.println("[cfg] impostazioni TABSdr lette"); }
   langEn() = (S.lang >= 0) ? (S.lang == 1) : S.suiteEn;
   if (!S.locator.length()) S.locator = S.suiteLocator;
   // primo avvio: il ricevitore confermato sul campo come primo preferito
-  if (S.favCount == 0 && !SD.exists(APP_CFG_PATH)) {
+  if (S.favCount == 0 && !SD.exists(APP_CFG_PATH) && !SD.exists(APP_CFG_OLD)) {
     S.favs[0].name = "82.85.225.234 (IT)"; S.favs[0].host = "82.85.225.234"; S.favs[0].port = 8073; S.favCount = 1;
   }
 }
 
 inline bool settingsSave() {
   if (!S.sdOk) return false;
-  const char *tmp = "/kiwisdr_tab5.tmp";
+  const char *tmp = "/tabsdr.tmp";
   SD.remove(tmp);
   File f = SD.open(tmp, FILE_WRITE);
   if (!f) return false;
-  f.printf("# KiwiSdr Tab5 %s - impostazioni\n", APP_VERSION);
+  f.printf("# TABSdr %s - impostazioni\n", APP_VERSION);
   if (S.lang >= 0) f.printf("LANG=%s\n", S.lang == 1 ? "EN" : "IT");
   if (S.locator.length()) f.printf("LOC=%s\n", S.locator.c_str());
   f.printf("VOL=%u\nROT=%u\nSTEP=%u\nAUTO=%d\nCWDEC=%d\nBAND=%u\n",
@@ -182,14 +183,14 @@ inline bool wifiHasAny() {
   return false;
 }
 
-// Password nota per una rete (prima quelle di KiwiSdr, poi quelle della Suite)
+// Password nota per una rete (prima quelle di TABSdr, poi quelle della Suite)
 inline bool wifiKnown(const String &ssid, String *pass = nullptr) {
   for (int i = 0; i < MAX_WIFI; i++) if (S.own[i].ssid.length() && S.own[i].ssid == ssid) { if (pass) *pass = S.own[i].pass; return true; }
   for (int i = 0; i < MAX_WIFI; i++) if (S.wifi[i].ssid.length() && S.wifi[i].ssid == ssid) { if (pass) *pass = S.wifi[i].pass; return true; }
   return false;
 }
 
-// Salva una rete tra quelle di KiwiSdr: in cima all'elenco, togliendo un
+// Salva una rete tra quelle di TABSdr: in cima all'elenco, togliendo un
 // eventuale doppione; se l'elenco e' pieno esce la meno recente.
 inline void wifiSaveOwn(const String &ssid, const String &pass) {
   int found = -1;

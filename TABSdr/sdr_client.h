@@ -1,5 +1,5 @@
-// KiwiSdr - kiwi_client.h
-// Client KiwiSDR per il Tab5. Protocollo PORTATO da ADV SDR (Cardputer ADV),
+// TABSdr - sdr_client.h
+// Client per ricevitori web (protocollo KiwiSDR) per il Tab5. Protocollo PORTATO da ADV SDR (Cardputer ADV),
 // dove e' stato verificato sul campo riga per riga (vedi i commenti storici
 // nel kiwi_client.h di ADV SDR): WebSocket a socket grezzo (niente libreria
 // WebSockets, che i Kiwi pubblici rifiutano), audio ADPCM, keepalive ogni
@@ -104,6 +104,26 @@ static const uint32_t RETRY_MS = 4000;
 static int sndDebugLeft = 5;
 
 static inline void setStatus(const char *s) { strlcpy(kiwiStatusMsg, s, sizeof(kiwiStatusMsg)); }
+
+// Rispetto per chi gestisce i ricevitori (v0.4): se il ricevitore dice che e'
+// pieno NON si riprova da soli; se la connessione cade si riprova con attese
+// sempre piu' lunghe (4, 8, 16, 32, 60 s) e dopo 6 tentativi ci si ferma.
+static bool busyRefused = false;
+static int retryCount = 0;
+static const int RETRY_MAX = 6;
+static uint32_t retryDelay() { uint32_t d = RETRY_MS << (retryCount > 4 ? 4 : retryCount); return d > 60000 ? 60000 : d; }
+static void scheduleRetry(const char *msg) {
+  if (busyRefused) {
+    setStatus(T("Ricevitore pieno: scegline un altro dall'elenco", "Receiver full: pick another one from the list"));
+    wantRetry = false; kiwiState = KS_IDLE; return;
+  }
+  if (retryCount >= RETRY_MAX) {
+    setStatus(T("Ricevitore non raggiungibile: scegline un altro", "Receiver unreachable: pick another one"));
+    wantRetry = false; kiwiState = KS_IDLE; return;
+  }
+  setStatus(msg);
+  wantRetry = true; discAt = millis(); kiwiState = KS_RETRY_WAIT;
+}
 
 // ---------- IMA-ADPCM (identico ad ADV SDR) ----------
 static int32_t adpPred = 0, adpIndex = 0;
@@ -243,20 +263,22 @@ static void handleMsg(uint8_t *p, size_t n) {
   char buf[200];
   size_t k = n < sizeof(buf) - 1 ? n : sizeof(buf) - 1;
   memcpy(buf, p, k); buf[k] = 0;
-  Serial.printf("[kiwi-msg] %s\n", buf);
-  if (strstr(buf, "too_busy")) setStatus(T("Server occupato (tutti gli slot pieni)", "Server busy (all slots in use)"));
-  else if (strstr(buf, "down=1")) setStatus(T("Kiwi in manutenzione", "Kiwi down for maintenance"));
-  else if (strstr(buf, "badp=1")) setStatus(T("Il Kiwi chiede una password", "This Kiwi requires a password"));
-  else if (strstr(buf, "redirect")) setStatus(T("Il Kiwi chiede un redirect", "The Kiwi asked for a redirect"));
+  Serial.printf("[rx-msg] %s\n", buf);
+  if (strstr(buf, "too_busy=1")) busyRefused = true;
+  if (strstr(buf, "too_busy=1")) setStatus(T("Server occupato (tutti gli slot pieni)", "Server busy (all slots in use)"));
+  else if (strstr(buf, "down=1")) setStatus(T("Ricevitore in manutenzione", "Receiver down for maintenance"));
+  else if (strstr(buf, "badp=1")) setStatus(T("Il ricevitore chiede una password", "This receiver requires a password"));
+  else if (strstr(buf, "redirect")) setStatus(T("Il ricevitore chiede un redirect", "The receiver asked for a redirect"));
 }
 
 static void handleSnd(uint8_t *p, size_t n) {
-  if (sndDebugLeft > 0) { sndDebugLeft--; Serial.printf("[kiwi-snd] len=%u flags=%02X\n", (unsigned)n, n ? p[0] : 0); }
+  if (sndDebugLeft > 0) { sndDebugLeft--; Serial.printf("[rx-snd] len=%u flags=%02X\n", (unsigned)n, n ? p[0] : 0); }
   if (n < 7) return;
   uint8_t flags = p[0];
   uint16_t sm = (uint16_t(p[5]) << 8) | p[6];
   kiwiRssiDbm = sm * 0.1f - 127.0f;
   kiwiAudioFlowing = true;
+  retryCount = 0;   // audio arrivato: la connessione funziona
   uint8_t *s = p + 7;
   size_t sb = n - 7;
   static int16_t pcm[4096];
@@ -283,7 +305,7 @@ static void handleSnd(uint8_t *p, size_t n) {
 // confermato sul campo con ADV SDR, e uguale a kiwiclient (_process_wf).
 // Con "SET maxdb=0 mindb=-100" e wf_comp=0: dBm circa = valore - 255.
 static void handleWf(uint8_t *p, size_t n) {
-  if (wfDebugLeft > 0) { wfDebugLeft--; Serial.printf("[kiwi-wf] len=%u\n", (unsigned)n); }
+  if (wfDebugLeft > 0) { wfDebugLeft--; Serial.printf("[rx-wf] len=%u\n", (unsigned)n); }
   if (n <= 13) return;
   size_t nb = n - 13;
   if (nb > KIWI_WF_BINS) nb = KIWI_WF_BINS;
@@ -314,7 +336,7 @@ static void sendTune() {
   snprintf(buf, sizeof(buf), "SET mod=%s low_cut=%d high_cut=%d freq=%.2f",
            MODE_KIWI[kiwiMode], (int)kiwiLowCut, (int)kiwiHighCut, (float)kiwiFreqKhz);
   sendTxt(snd, buf);
-  Serial.printf("[kiwi] %s\n", buf);
+  Serial.printf("[rx] %s\n", buf);
 }
 
 // centro dello spettro = frequenza sintonizzata, tenuto dentro 0-30 MHz
@@ -362,7 +384,7 @@ static bool openRaw(WsConn &c, const char *host, uint16_t port, const char *path
   for (int hop = 0; hop < 3; hop++) {
     cl.stop();
     if (!cl.connect(curHost, curPort, 5000)) {
-      Serial.printf("[kiwi] TCP non apre verso %s:%u\n", curHost, curPort);
+      Serial.printf("[rx] TCP non apre verso %s:%u\n", curHost, curPort);
       return false;
     }
     cl.setNoDelay(true);
@@ -389,7 +411,7 @@ static bool openRaw(WsConn &c, const char *host, uint16_t port, const char *path
           gotStatus = true;
           got101 = strstr(line, " 101") != nullptr;
           isRedir = strstr(line, " 301") || strstr(line, " 302") || strstr(line, " 307") || strstr(line, " 308");
-          Serial.printf("[kiwi] handshake %s:%u%s -> \"%s\"\n", curHost, curPort, curPath, line);
+          Serial.printf("[rx] handshake %s:%u%s -> \"%s\"\n", curHost, curPort, curPath, line);
         } else if (isRedir && strncasecmp(line, "Location:", 9) == 0) {
           const char *q = line + 9; while (*q == ' ') q++;
           strlcpy(loc, q, sizeof(loc));
@@ -421,7 +443,7 @@ static bool openRaw(WsConn &c, const char *host, uint16_t port, const char *path
         strlcpy(curHost, hp, sizeof(curHost));
       }
       if (*q) strlcpy(curPath, q, sizeof(curPath));
-      Serial.printf("[kiwi] redirect -> %s:%u%s\n", curHost, curPort, curPath);
+      Serial.printf("[rx] redirect -> %s:%u%s\n", curHost, curPort, curPath);
       continue;
     }
     cl.stop();
@@ -450,14 +472,14 @@ static void wfOpen() {
   snprintf(path, sizeof(path), "/kiwi/%lu/W/F", (unsigned long)connTs);
   char h[64]; uint16_t pt;
   if (!openRaw(wf, hostBuf, portBuf, path, h, sizeof(h), &pt)) {
-    Serial.println("[kiwi] spettro non disponibile su questo ricevitore");
+    Serial.println("[rx] spettro non disponibile su questo ricevitore");
     kiwiWfAvailable = false;
     return;
   }
   kiwiWfAvailable = true;
   wfDebugLeft = 3;
   sendTxt(wf, "SET auth t=kiwi p=");
-  sendTxt(wf, "SERVER DE CLIENT KIWISDRTAB5 W/F");
+  sendTxt(wf, "SERVER DE CLIENT TABSDR W/F");
   sendWfZoom();
   sendTxt(wf, "SET maxdb=0 mindb=-100");
   sendTxt(wf, "SET wf_speed=3");
@@ -487,14 +509,13 @@ static void beginConnection(const char *host, uint16_t port) {
   char path[48];
   snprintf(path, sizeof(path), "/kiwi/%lu/SND", (unsigned long)connTs);
   if (!openRaw(snd, host, port, path, hostBuf, sizeof(hostBuf), &portBuf)) {
-    setStatus(T("Ricevitore non raggiungibile, riprovo...", "Receiver unreachable, retrying..."));
-    wantRetry = true; discAt = millis(); kiwiState = KS_RETRY_WAIT;
+    scheduleRetry(T("Ricevitore non raggiungibile, riprovo...", "Receiver unreachable, retrying..."));
     return;
   }
   kiwiState = KS_RECEIVING;
   setStatus("");
   sendTxt(snd, "SET auth t=kiwi p=");
-  sendTxt(snd, "SERVER DE CLIENT KIWISDRTAB5 SND");
+  sendTxt(snd, "SERVER DE CLIENT TABSDR SND");
   sendTxt(snd, "SET AR OK in=12000 out=44100");
   sendTxt(snd, "SET squelch=0 max=0");
   sendTxt(snd, "SET genattn=0");
@@ -508,6 +529,7 @@ static void beginConnection(const char *host, uint16_t port) {
 }
 
 static void disconnect() {
+  busyRefused = false; retryCount = 0;
   closeConn(snd); closeConn(wf);
   wantRetry = false;
   kiwiAudioFlowing = false;
@@ -520,12 +542,10 @@ static void disconnect() {
 }
 
 static void lostConnection(const char *why) {
-  Serial.printf("[kiwi] connessione persa: %s\n", why);
+  Serial.printf("[rx] connessione persa: %s\n", why);
   closeConn(snd); closeConn(wf);
   kiwiAudioFlowing = false;
-  wantRetry = true; discAt = millis();
-  kiwiState = KS_RETRY_WAIT;
-  if (!kiwiStatusMsg[0]) setStatus(T("Connessione persa, riprovo...", "Connection lost, retrying..."));
+  scheduleRetry(T("Connessione persa, riprovo...", "Connection lost, retrying..."));
 }
 
 // Legge i frame in arrivo su "c"; per ogni messaggio completo chiama onApp.
@@ -611,6 +631,7 @@ static void taskFn(void *) {
     if (kiwiReqConnect) {
       kiwiReqConnect = false;
       kiwiStatusMsg[0] = 0;
+      busyRefused = false; retryCount = 0;   // nuova scelta dell'utente: si riparte da zero
       beginConnection(kiwiReqHost, kiwiReqPort);
     }
     if (snd.connected) {
@@ -624,7 +645,7 @@ static void taskFn(void *) {
       }
     }
     if (wf.connected) {
-      if (!pollConn(wf, onWfApp)) { closeConn(wf); kiwiWfAvailable = false; Serial.println("[kiwi] spettro chiuso dal server"); }
+      if (!pollConn(wf, onWfApp)) { closeConn(wf); kiwiWfAvailable = false; Serial.println("[rx] spettro chiuso dal server"); }
       else {
         if (wfDirtyZoom) { wfDirtyZoom = false; sendWfZoom(); }
         if (millis() - wf.lastKeepalive > 1000) { sendTxt(wf, "SET keepalive"); wf.lastKeepalive = millis(); }
@@ -632,9 +653,10 @@ static void taskFn(void *) {
     }
     audioService();
     if (kiwiCwReset) { kiwiCwReset = false; cwBegin(); }
-    if (wantRetry && !snd.connected && millis() - discAt >= RETRY_MS) {
+    if (wantRetry && !snd.connected && millis() - discAt >= retryDelay()) {
       wantRetry = false;
-      Serial.println("[kiwi] riprovo...");
+      if (WiFi.status() == WL_CONNECTED) retryCount++;
+      Serial.println("[rx] riprovo...");
       kiwiStatusMsg[0] = 0;
       beginConnection(hostBuf, portBuf);
     }
@@ -657,7 +679,7 @@ inline void kiwiStartTask() {
   kiwi_::ring = (int16_t *)heap_caps_malloc(kiwi_::RING_CAP * sizeof(int16_t), MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
   if (!kiwi_::ring) kiwi_::ring = (int16_t *)malloc(kiwi_::RING_CAP * sizeof(int16_t));
   kiwi_::cwBegin();
-  xTaskCreatePinnedToCore(kiwi_::taskFn, "kiwi", 12288, nullptr, 5, nullptr, 0);
+  xTaskCreatePinnedToCore(kiwi_::taskFn, "rx", 12288, nullptr, 5, nullptr, 0);
 }
 
 // S-meter: dBm -> testo "S7" / "S9+10"

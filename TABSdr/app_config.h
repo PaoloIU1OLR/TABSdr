@@ -1,6 +1,6 @@
-// KiwiSdr - app_config.h
+// TABSdr - app_config.h
 // Costanti dell'app: colori, bande radioamatoriali, modi/filtri, ricevitori.
-// Progetto: ricevitore SDR online (rete KiwiSDR) per M5Stack Tab5, uso radioamatoriale.
+// Progetto: ricevitore HF via internet per M5Stack Tab5, uso radioamatoriale.
 // Autore: IU1OLR. Base del protocollo: ADV SDR (Cardputer ADV).
 
 #pragma once
@@ -20,8 +20,8 @@ struct TouchDetail {
   bool wasReleased() const { return type == 3; }
 };
 
-#define APP_NAME    "KiwiSdr"
-#define APP_VERSION "0.3"
+#define APP_NAME    "TABSdr"
+#define APP_VERSION "0.4"
 
 // --- Lingua (italiano / inglese) --------------------------------------------
 // T("italiano", "English"): sceglie a runtime. La lingua parte da quella
@@ -64,7 +64,7 @@ static const int BW_AM[]  = { 6000, 9000 };
 #define SSB_LOW_CUT 200      // Hz, bordo basso della banda passante SSB
 #define CW_PITCH    500      // Hz, nota del CW (offset BFO di default dei KiwiSDR)
 
-// --- Bande HF radioamatoriali (i KiwiSDR coprono 0-30 MHz) -----------------
+// --- Bande HF radioamatoriali (i ricevitori web coprono 0-30 MHz) -----------------
 // cwTop: fine del segmento CW (IARU R1) - sotto quel valore il modo
 // automatico mette CW, sopra LSB (< 10 MHz) o USB (>= 10 MHz).
 struct BandDef {
@@ -92,6 +92,6 @@ static const int TUNE_STEPS[] = { 10, 100, 500, 1000, 5000 };
 #define N_STEPS (int)(sizeof(TUNE_STEPS) / sizeof(TUNE_STEPS[0]))
 
 // --- Ricevitori ---------------------------------------------------------------
-// L'elenco arriva da kiwisdr.com/public (vedi kiwi_list.h). Al primo avvio il
+// L'elenco pubblico si scarica da internet (vedi rx_list.h). Al primo avvio il
 // ricevitore confermato sul campo viene messo nei Preferiti (settings.h).
 #define MAX_FAVS 8   // preferiti (ricevitori inseriti a mano), salvati su SD

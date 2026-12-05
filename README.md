@@ -1,38 +1,36 @@
-# KiwiSdr Tab5
-
-![KiwiSdr Tab5](KiwiSdr/splash.jpg)
+# TABSdr
 
 **IT** · [EN](#english)
 
-Ricevitore HF via rete **KiwiSDR** per **M5Stack Tab5**, pensato per l'uso radioamatoriale: bande HF, SSB/CW e decoder CW integrato. Non serve hardware radio: l'audio arriva via WiFi da un KiwiSDR pubblico o privato.
+![TABSdr](TABSdr/splash.jpg)
 
-Progetto di IU1OLR. Il protocollo KiwiSDR viene da *ADV SDR* (Cardputer ADV), il decoder CW da *CW Assist* (OLR Suite).
+Ricevitore HF via internet per **M5Stack Tab5**, pensato per l'uso radioamatoriale: bande HF, SSB/CW, spettro e decoder CW integrato. Non serve hardware radio: l'audio arriva via WiFi dai ricevitori web pubblici.
 
-## Funzioni (v0.3)
-- Pagina WiFi: ricerca automatica delle reti, tocco sulla rete, password, salvataggio in `/kiwisdr_tab5.txt` (stessa sintassi `WIFIn_SSID`/`WIFIn_PASS` della OLR Suite). Usa anche le reti già salvate dalla OLR Suite (`/suite_config.txt`), senza modificarlo
-- Elenco pubblico dei ricevitori scaricato da kiwisdr.com/public (salvato su SD): schede Preferiti, Vicini (dal locatore QTH), Italia, Europa, Nord/Sud America, Asia, Oceania, Africa; utenti collegati e distanza; inserimento manuale `host:porta`
-- Spettro sopra la frequenza: banda passante evidenziata, zoom +/-, si tocca un segnale per sintonizzarlo
-- Frequenza grande: si trascina col dito per sintonizzare, si tocca per scriverla in kHz; frecce `<` `>` e `<<` `>>`; passo 10 Hz - 5 kHz
-- Bande 160-10 m con memoria di frequenza e modo per ogni banda
-- Modi LSB/USB/CW/AM; modo **AUTO** in base al segmento di banda (CW nei segmenti CW, LSB sotto 10 MHz, USB sopra)
-- Filtri applicati dal server KiwiSDR: SSB 1.8/2.4/2.7/3.0 kHz, CW 1000/500/250/100 Hz, AM 6/9 kHz
-- S-meter, volume, rotazione schermo 180°
-- Decoder CW sull'audio del Kiwi (WPM, tono e SNR a schermo)
-- Interfaccia in italiano e inglese (bottone IT/EN; parte con la lingua della OLR Suite)
-- Impostazioni salvate su SD in `/kiwisdr_tab5.txt`
+Progetto di IU1OLR.
+
+## Funzioni (v0.4)
+- **WiFi**: pagina con ricerca automatica delle reti; si tocca la rete, si scrive la password e viene salvata in `/tabsdr.txt` sulla SD (stessa sintassi `WIFIn_SSID`/`WIFIn_PASS` della OLR Suite). Usa anche le reti già salvate dalla OLR Suite (`/suite_config.txt`), senza modificare quel file.
+- **Ricevitori**: elenco pubblico scaricato da internet e salvato su SD. Schede Preferiti, Vicini (dal locatore QTH), Italia, Europa, Nord e Sud America, Asia, Oceania, Africa, con utenti collegati e distanza. Inserimento manuale `host:porta`.
+- **Spettro** sopra la frequenza: banda passante evidenziata, zoom +/−, si tocca un segnale per sintonizzarlo.
+- **Frequenza**: si trascina col dito per sintonizzare, si tocca per scriverla in kHz; frecce `<` `>` `<<` `>>`; passo da 10 Hz a 5 kHz.
+- **Bande** 160–10 m, con memoria di frequenza e modo per ogni banda.
+- **Modi** LSB/USB/CW/AM, con modo AUTO in base al segmento di banda.
+- **Filtri** applicati dal ricevitore remoto: SSB 1,8–3,0 kHz, CW 1000–100 Hz, AM 6/9 kHz.
+- S-meter, volume, rotazione dello schermo di 180°.
+- **Decoder CW** sull'audio ricevuto (WPM, tono e SNR a schermo).
+- Interfaccia in **italiano e inglese**.
+- **Rispetto dei ricevitori**: se un ricevitore è pieno non si riprova da soli; se la connessione cade si riprova con attese crescenti e poi ci si ferma.
 
 ## Installazione (file già compilati)
 Nella cartella [`bin`](bin):
-- **`KiwiSdr_Tab5_v0.2_full.bin`**: immagine completa da 16 MB, da scrivere all'indirizzo `0x0` (M5Burner o esptool). È la strada più semplice per una prima installazione.
-- **`KiwiSdr_Tab5_v0.2.bin`**: solo l'applicazione, per M5Launcher o per scriverla all'indirizzo `0x10000`.
-
-Esempio con esptool:
-```
-esptool --chip esp32p4 --port COMx write-flash 0x0 KiwiSdr_Tab5_v0.2_full.bin
-```
+- **`TABSdr_v0.4.bin`**: solo l'applicazione, per M5Launcher (da SD) o da scrivere all'indirizzo `0x10000`.
+- **`TABSdr_v0.4_full.bin`**: immagine completa da 16 MB, per M5Burner/esptool all'indirizzo `0x0` (cancella eventuali launcher). Anche M5Launcher la accetta.
 
 ## Compilazione
-Arduino IDE 2.x, core **M5Stack esp32 3.3.x**, scheda **M5Stack Tab5**, PSRAM abilitata, Flash 16 MB, partizione di default (le stesse impostazioni della OLR Suite Tab5). Librerie: M5Unified, M5GFX.
+Arduino IDE 2.x, core **M5Stack esp32 3.3.x**, scheda **M5Stack Tab5**, PSRAM abilitata, Flash 16 MB, partizione di default. Librerie: M5Unified, M5GFX. Aprire `TABSdr/TABSdr.ino`.
+
+## Nota
+TABSdr è un progetto indipendente. Si collega a ricevitori web gestiti da terzi, compatibili con il protocollo KiwiSDR, e non è affiliato né approvato dai produttori di KiwiSDR né dai gestori dei ricevitori. Usate i ricevitori pubblici con rispetto: liberate il posto quando non ascoltate.
 
 ## Licenza
 Uso non commerciale (PolyForm Noncommercial). Per usare o modificare parti sostanziali del codice contattare IU1OLR (GitHub @PaoloIU1OLR).
@@ -41,34 +39,27 @@ Uso non commerciale (PolyForm Noncommercial). Per usare o modificare parti sosta
 
 ## English
 
-HF receiver for the **M5Stack Tab5** that listens through the **KiwiSDR** network, designed for amateur radio use: HF bands, SSB/CW and a built-in CW decoder. No radio hardware is needed: the audio arrives over WiFi from a public or private KiwiSDR.
+HF receiver over the internet for the **M5Stack Tab5**, designed for amateur radio use: HF bands, SSB/CW, spectrum and a built-in CW decoder. No radio hardware needed: the audio comes over WiFi from public web receivers.
 
-Project by IU1OLR. The KiwiSDR protocol comes from *ADV SDR* (Cardputer ADV), the CW decoder from *CW Assist* (OLR Suite).
+Project by IU1OLR.
 
-### Features (v0.3)
-- WiFi page: automatic scan, tap a network, enter the password, saved in `/kiwisdr_tab5.txt`. Networks already saved by OLR Suite (`/suite_config.txt`) are used too, never modified
-- Public receiver list downloaded from kiwisdr.com/public (cached on SD): Favourites, Nearby (from your QTH locator), Italy, Europe, N/S America, Asia, Oceania, Africa; users and distance; manual `host:port` entry
-- Spectrum above the frequency: passband shown, zoom +/-, tap a signal to tune it
-- Large frequency display: drag to tune, tap to type it in kHz; `<` `>` `<<` `>>` buttons; 10 Hz - 5 kHz steps
-- 160-10 m bands with per-band frequency and mode memory
-- LSB/USB/CW/AM; **AUTO** mode from the band segment
-- Server-side KiwiSDR filters: SSB 1.8-3.0 kHz, CW 1000-100 Hz, AM 6/9 kHz
-- S-meter, volume, 180° screen rotation
-- CW decoder on the Kiwi audio (WPM, tone and SNR shown)
-- Italian and English interface
-- Settings saved on SD in `/kiwisdr_tab5.txt`
+### Features (v0.4)
+- **WiFi** page with automatic scan; tap a network, type the password, saved in `/tabsdr.txt`. Networks saved by OLR Suite (`/suite_config.txt`) are used too, never modified.
+- **Receivers**: public list downloaded from the internet and cached on SD. Tabs: Favourites, Nearby (from your QTH locator), Italy, Europe, N/S America, Asia, Oceania, Africa, with users and distance. Manual `host:port` entry.
+- **Spectrum** above the frequency: passband shown, zoom +/−, tap a signal to tune it.
+- **Frequency**: drag to tune, tap to type it in kHz; 10 Hz – 5 kHz steps.
+- **Bands** 160–10 m with per-band memory; LSB/USB/CW/AM with AUTO mode; receiver-side filters.
+- S-meter, volume, 180° rotation, **CW decoder**, Italian/English interface.
+- **Fair use of receivers**: no automatic retry when a receiver is full; increasing delays then stop when the connection drops.
 
-### Install (prebuilt files)
-In the [`bin`](bin) folder:
-- **`KiwiSdr_Tab5_v0.2_full.bin`**: full 16 MB image, write it at address `0x0` (M5Burner or esptool). Easiest for a first install.
-- **`KiwiSdr_Tab5_v0.2.bin`**: application only, for M5Launcher or to write at `0x10000`.
-
-```
-esptool --chip esp32p4 --port COMx write-flash 0x0 KiwiSdr_Tab5_v0.2_full.bin
-```
+### Install
+In [`bin`](bin): `TABSdr_v0.4.bin` (app only, M5Launcher or `0x10000`), `TABSdr_v0.4_full.bin` (full 16 MB image at `0x0`).
 
 ### Build
-Arduino IDE 2.x, **M5Stack esp32 3.3.x** core, **M5Stack Tab5** board, PSRAM enabled, 16 MB flash, default partition. Libraries: M5Unified, M5GFX.
+Arduino IDE 2.x, **M5Stack esp32 3.3.x** core, **M5Stack Tab5**, PSRAM enabled, 16 MB flash, default partition. Open `TABSdr/TABSdr.ino`.
+
+### Note
+TABSdr is an independent project. It connects to third-party web receivers compatible with the KiwiSDR protocol and is not affiliated with or endorsed by the KiwiSDR makers or the receiver operators.
 
 ### License
 Non-commercial use (PolyForm Noncommercial). Contact IU1OLR before using or modifying substantial parts of the code.
