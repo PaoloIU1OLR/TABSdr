@@ -1,5 +1,7 @@
 # KiwiSdr Tab5
 
+![KiwiSdr Tab5](KiwiSdr/splash.jpg)
+
 **IT** · [EN](#english)
 
 Ricevitore HF via rete **KiwiSDR** per **M5Stack Tab5**, pensato per l'uso radioamatoriale: bande HF, SSB/CW e decoder CW integrato. Non serve hardware radio: l'audio arriva via WiFi da un KiwiSDR pubblico o privato.
@@ -17,6 +19,16 @@ Progetto di IU1OLR. Il protocollo KiwiSDR viene da *ADV SDR* (Cardputer ADV), il
 - Decoder CW sull'audio del Kiwi (WPM, tono e SNR a schermo)
 - Interfaccia in italiano e inglese (bottone IT/EN; parte con la lingua della OLR Suite)
 - Impostazioni salvate su SD in `/kiwisdr_tab5.txt`
+
+## Installazione (file già compilati)
+Nella cartella [`bin`](bin):
+- **`KiwiSdr_Tab5_v0.2_full.bin`**: immagine completa da 16 MB, da scrivere all'indirizzo `0x0` (M5Burner o esptool). È la strada più semplice per una prima installazione.
+- **`KiwiSdr_Tab5_v0.2.bin`**: solo l'applicazione, per M5Launcher o per scriverla all'indirizzo `0x10000`.
+
+Esempio con esptool:
+```
+esptool --chip esp32p4 --port COMx write-flash 0x0 KiwiSdr_Tab5_v0.2_full.bin
+```
 
 ## Compilazione
 Arduino IDE 2.x, core **M5Stack esp32 3.3.x**, scheda **M5Stack Tab5**, PSRAM abilitata, Flash 16 MB, partizione di default (le stesse impostazioni della OLR Suite Tab5). Librerie: M5Unified, M5GFX.
@@ -43,6 +55,15 @@ Project by IU1OLR. The KiwiSDR protocol comes from *ADV SDR* (Cardputer ADV), th
 - CW decoder on the Kiwi audio (WPM, tone and SNR shown)
 - Italian and English interface
 - Settings saved on SD in `/kiwisdr_tab5.txt`
+
+### Install (prebuilt files)
+In the [`bin`](bin) folder:
+- **`KiwiSdr_Tab5_v0.2_full.bin`**: full 16 MB image, write it at address `0x0` (M5Burner or esptool). Easiest for a first install.
+- **`KiwiSdr_Tab5_v0.2.bin`**: application only, for M5Launcher or to write at `0x10000`.
+
+```
+esptool --chip esp32p4 --port COMx write-flash 0x0 KiwiSdr_Tab5_v0.2_full.bin
+```
 
 ### Build
 Arduino IDE 2.x, **M5Stack esp32 3.3.x** core, **M5Stack Tab5** board, PSRAM enabled, 16 MB flash, default partition. Libraries: M5Unified, M5GFX.
