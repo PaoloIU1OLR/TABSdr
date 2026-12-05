@@ -1158,7 +1158,11 @@ void setup() {
   Serial.println("TABSdr " APP_VERSION);
 
   settingsLoad();
-  applyRotation();
+  // Schermata d'avvio girata di 180 gradi rispetto all'interfaccia (richiesta
+  // dopo la prova sul Tab5). Le schermate successive richiamano applyRotation()
+  // e tornano nel verso normale scelto con "Ruota".
+  D.setRotation((S.rotation + 2) % 4);
+  SW = D.width(); SH = D.height();
   drawSplash();
   if (!S.sdOk) splashStatus(T("SD non trovata: impostazioni di default", "No SD card: default settings"), Col::ERR);
   pubLoadCache();   // elenco ricevitori dell'ultima volta (se c'e')
