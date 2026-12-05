@@ -8,9 +8,10 @@ Ricevitore HF via rete **KiwiSDR** per **M5Stack Tab5**, pensato per l'uso radio
 
 Progetto di IU1OLR. Il protocollo KiwiSDR viene da *ADV SDR* (Cardputer ADV), il decoder CW da *CW Assist* (OLR Suite).
 
-## Funzioni (v0.2)
+## Funzioni (v0.3)
 - Pagina WiFi: ricerca automatica delle reti, tocco sulla rete, password, salvataggio in `/kiwisdr_tab5.txt` (stessa sintassi `WIFIn_SSID`/`WIFIn_PASS` della OLR Suite). Usa anche le reti già salvate dalla OLR Suite (`/suite_config.txt`), senza modificarlo
-- Elenco dei ricevitori: ultimo usato, preferiti, zone (Italia/Europa/America), inserimento manuale `host:porta`
+- Elenco pubblico dei ricevitori scaricato da kiwisdr.com/public (salvato su SD): schede Preferiti, Vicini (dal locatore QTH), Italia, Europa, Nord/Sud America, Asia, Oceania, Africa; utenti collegati e distanza; inserimento manuale `host:porta`
+- Spettro sopra la frequenza: banda passante evidenziata, zoom +/-, si tocca un segnale per sintonizzarlo
 - Frequenza grande: si trascina col dito per sintonizzare, si tocca per scriverla in kHz; frecce `<` `>` e `<<` `>>`; passo 10 Hz - 5 kHz
 - Bande 160-10 m con memoria di frequenza e modo per ogni banda
 - Modi LSB/USB/CW/AM; modo **AUTO** in base al segmento di banda (CW nei segmenti CW, LSB sotto 10 MHz, USB sopra)
@@ -44,9 +45,10 @@ HF receiver for the **M5Stack Tab5** that listens through the **KiwiSDR** networ
 
 Project by IU1OLR. The KiwiSDR protocol comes from *ADV SDR* (Cardputer ADV), the CW decoder from *CW Assist* (OLR Suite).
 
-### Features (v0.2)
+### Features (v0.3)
 - WiFi page: automatic scan, tap a network, enter the password, saved in `/kiwisdr_tab5.txt`. Networks already saved by OLR Suite (`/suite_config.txt`) are used too, never modified
-- Receiver list: last used, favourites, areas, manual `host:port` entry
+- Public receiver list downloaded from kiwisdr.com/public (cached on SD): Favourites, Nearby (from your QTH locator), Italy, Europe, N/S America, Asia, Oceania, Africa; users and distance; manual `host:port` entry
+- Spectrum above the frequency: passband shown, zoom +/-, tap a signal to tune it
 - Large frequency display: drag to tune, tap to type it in kHz; `<` `>` `<<` `>>` buttons; 10 Hz - 5 kHz steps
 - 160-10 m bands with per-band frequency and mode memory
 - LSB/USB/CW/AM; **AUTO** mode from the band segment

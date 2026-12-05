@@ -57,6 +57,15 @@ inline int kiwiCwRead(char *out, int max) {
   return k;
 }
 
+// Spettro (connessione W/F): bin 0-255 (dBm circa = valore - 255)
+#define KIWI_WF_BINS 1024
+static volatile uint8_t kiwiWfBins[KIWI_WF_BINS];
+static volatile int kiwiWfCount = 0;
+static volatile uint32_t kiwiWfSeq = 0;
+static volatile bool kiwiWfAvailable = false;
+static volatile int kiwiWfZoom = 9;                 // span = 30 MHz / 2^zoom (9 = circa 59 kHz)
+static volatile float kiwiWfCenterKhz = 0, kiwiWfSpanKhz = 0;
+
 // Richieste dall'interfaccia al task
 static volatile bool kiwiReqConnect = false;
 static volatile bool kiwiReqDisconnect = false;
@@ -87,9 +96,6 @@ inline void kiwiRequestDisconnect() { kiwiReqConnect = false; kiwiReqDisconnect 
 // ============================ parte privata del task ========================
 namespace kiwi_ {
 
-static WiFiClient cl;
-static bool connected = false;
-static uint32_t lastKeepalive = 0;
 static char hostBuf[64];
 static uint16_t portBuf = 8073;
 static bool wantRetry = false;
@@ -209,7 +215,30 @@ static inline void cwFeed(const int16_t *pcm, int n) {
   kiwiCwKey = cwDec.keyDown() && !cwDec.squelched();
 }
 
-// ---------- frame in arrivo ----------
+// ---------- connessione WebSocket generica (audio SND e spettro W/F) ----------
+// Il parser dei frame e' lo stesso di ADV SDR, raccolto in una struttura cosi'
+// serve per entrambe le connessioni senza duplicare il codice.
+struct WsConn {
+  WiFiClient cl;
+  bool connected = false;
+  uint32_t lastKeepalive = 0;
+  // parser
+  uint8_t st = 0, hdr[2], ext[8], hdrHave = 0, extNeed = 0, extHave = 0;
+  uint8_t op = 0, fin = 0, masked = 0, mkey[4];
+  uint32_t len = 0, got = 0;
+  uint8_t rx[4096];
+  size_t rxLen = 0;
+  uint8_t ctl[128];
+  void reset() { st = 0; hdrHave = 0; rxLen = 0; }
+};
+static WsConn snd, wf;
+
+// ---------- spettro (W/F) ----------
+static volatile bool wfEnabled = true;
+static volatile bool wfDirtyZoom = false;
+static float wfSentCf = -1;
+static int wfDebugLeft = 3;
+
 static void handleMsg(uint8_t *p, size_t n) {
   char buf[200];
   size_t k = n < sizeof(buf) - 1 ? n : sizeof(buf) - 1;
@@ -249,9 +278,22 @@ static void handleSnd(uint8_t *p, size_t n) {
   audioPush(pcm, (int)ns);
 }
 
-// ---------- invio frame WebSocket (mascherati, client -> server) ----------
-static bool sendFrame(uint8_t op, const uint8_t *p, size_t n) {
-  if (!connected && op != 8) return false;
+// Frame "W/F": dopo il tag, 1 byte + 12 byte di header (x_bin, flags/zoom,
+// seq: 3 interi a 32 bit), poi i bin da 1 byte. Header di 13 byte gia'
+// confermato sul campo con ADV SDR, e uguale a kiwiclient (_process_wf).
+// Con "SET maxdb=0 mindb=-100" e wf_comp=0: dBm circa = valore - 255.
+static void handleWf(uint8_t *p, size_t n) {
+  if (wfDebugLeft > 0) { wfDebugLeft--; Serial.printf("[kiwi-wf] len=%u\n", (unsigned)n); }
+  if (n <= 13) return;
+  size_t nb = n - 13;
+  if (nb > KIWI_WF_BINS) nb = KIWI_WF_BINS;
+  memcpy((void *)kiwiWfBins, p + 13, nb);
+  kiwiWfCount = (int)nb;
+  kiwiWfSeq++;
+}
+
+static bool sendFrame(WsConn &c, uint8_t op, const uint8_t *p, size_t n) {
+  if (!c.connected && op != 8) return false;
   uint8_t buf[320];
   if (n > 300) return false;
   size_t o = 0;
@@ -263,37 +305,60 @@ static bool sendFrame(uint8_t op, const uint8_t *p, size_t n) {
   memcpy(buf + o, k, 4); o += 4;
   for (size_t i = 0; i < n; i++) buf[o + i] = p[i] ^ k[i & 3];
   o += n;
-  return cl.write(buf, o) == o;
+  return c.cl.write(buf, o) == o;
 }
-static inline void sendTxt(const char *s) { sendFrame(1, (const uint8_t *)s, strlen(s)); }
+static inline void sendTxt(WsConn &c, const char *s) { sendFrame(c, 1, (const uint8_t *)s, strlen(s)); }
 
 static void sendTune() {
   char buf[120];
   snprintf(buf, sizeof(buf), "SET mod=%s low_cut=%d high_cut=%d freq=%.2f",
            MODE_KIWI[kiwiMode], (int)kiwiLowCut, (int)kiwiHighCut, (float)kiwiFreqKhz);
-  sendTxt(buf);
+  sendTxt(snd, buf);
   Serial.printf("[kiwi] %s\n", buf);
+}
+
+// centro dello spettro = frequenza sintonizzata, tenuto dentro 0-30 MHz
+static float wfCenter() {
+  float span = 30000.0f / (float)(1 << kiwiWfZoom);
+  float cf = kiwiFreqKhz;
+  if (cf < span / 2) cf = span / 2;
+  if (cf > 30000.0f - span / 2) cf = 30000.0f - span / 2;
+  return cf;
+}
+
+static void sendWfZoom() {
+  float cf = wfCenter();
+  char buf[64];
+  snprintf(buf, sizeof(buf), "SET zoom=%d cf=%.3f", (int)kiwiWfZoom, cf);
+  sendTxt(wf, buf);
+  wfSentCf = cf;
+  kiwiWfCenterKhz = cf;
+  kiwiWfSpanKhz = 30000.0f / (float)(1 << kiwiWfZoom);
 }
 
 // ---------- apertura: handshake HTTP minimale + redirect ----------
 static void b64(const uint8_t *in, int n, char *out) {
-  static const char T[] = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+  static const char T64[] = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
   int o = 0;
   for (int i = 0; i < n; i += 3) {
     uint32_t v = (uint32_t)in[i] << 16;
     if (i + 1 < n) v |= (uint32_t)in[i + 1] << 8;
     if (i + 2 < n) v |= in[i + 2];
-    out[o++] = T[(v >> 18) & 63]; out[o++] = T[(v >> 12) & 63];
-    out[o++] = (i + 1 < n) ? T[(v >> 6) & 63] : '=';
-    out[o++] = (i + 2 < n) ? T[v & 63] : '=';
+    out[o++] = T64[(v >> 18) & 63]; out[o++] = T64[(v >> 12) & 63];
+    out[o++] = (i + 1 < n) ? T64[(v >> 6) & 63] : '=';
+    out[o++] = (i + 2 < n) ? T64[v & 63] : '=';
   }
   out[o] = 0;
 }
 
-static bool openRaw(const char *host, uint16_t port, const char *path) {
+// Apre la connessione WebSocket "c" su host:port/path. Segue fino a 3
+// redirect; in caso di successo scrive l'indirizzo reale in outHost/outPort.
+static bool openRaw(WsConn &c, const char *host, uint16_t port, const char *path,
+                    char *outHost, size_t outHostSz, uint16_t *outPort) {
   char curHost[64]; uint16_t curPort = port; char curPath[64];
   strlcpy(curHost, host, sizeof(curHost));
   strlcpy(curPath, path, sizeof(curPath));
+  WiFiClient &cl = c.cl;
   for (int hop = 0; hop < 3; hop++) {
     cl.stop();
     if (!cl.connect(curHost, curPort, 5000)) {
@@ -316,15 +381,15 @@ static bool openRaw(const char *host, uint16_t port, const char *path) {
     uint32_t t0 = millis();
     while (millis() - t0 < 5000) {
       if (!cl.available()) { if (!cl.connected()) break; vTaskDelay(2); continue; }
-      int c = cl.read();
-      if (c < 0 || c == '\r') continue;
-      if (c == '\n') {
+      int ch = cl.read();
+      if (ch < 0 || ch == '\r') continue;
+      if (ch == '\n') {
         line[ll] = 0;
         if (!gotStatus) {
           gotStatus = true;
           got101 = strstr(line, " 101") != nullptr;
           isRedir = strstr(line, " 301") || strstr(line, " 302") || strstr(line, " 307") || strstr(line, " 308");
-          Serial.printf("[kiwi] handshake %s:%u -> \"%s\"\n", curHost, curPort, line);
+          Serial.printf("[kiwi] handshake %s:%u%s -> \"%s\"\n", curHost, curPort, curPath, line);
         } else if (isRedir && strncasecmp(line, "Location:", 9) == 0) {
           const char *q = line + 9; while (*q == ' ') q++;
           strlcpy(loc, q, sizeof(loc));
@@ -332,9 +397,16 @@ static bool openRaw(const char *host, uint16_t port, const char *path) {
         if (ll == 0) break;
         ll = 0; continue;
       }
-      if (ll < sizeof(line) - 1) line[ll++] = (char)c;
+      if (ll < sizeof(line) - 1) line[ll++] = (char)ch;
     }
-    if (got101) { strlcpy(hostBuf, curHost, sizeof(hostBuf)); portBuf = curPort; return true; }
+    if (got101) {
+      if (outHost) strlcpy(outHost, curHost, outHostSz);
+      if (outPort) *outPort = curPort;
+      c.reset();
+      c.connected = true;
+      c.lastKeepalive = millis();
+      return true;
+    }
     if (isRedir && loc[0]) {
       cl.stop();
       const char *q = loc;
@@ -359,11 +431,44 @@ static bool openRaw(const char *host, uint16_t port, const char *path) {
   return false;
 }
 
-static void parserReset();
+static void closeConn(WsConn &c) {
+  if (c.connected) sendFrame(c, 8, (const uint8_t *)"\x03\xE8", 2);
+  c.cl.stop();
+  c.connected = false;
+}
+
+// Spettro: seconda connessione sullo STESSO identificativo temporale
+// dell'audio (/kiwi/<ts>/SND e /kiwi/<ts>/W/F), come fa il browser: cosi'
+// il Kiwi la considera lo stesso utente e non occupa un altro posto.
+// (In ADV SDR si usava un numero diverso: probabile causa dei "server
+// occupato" visti allora.) Se non si apre, l'audio continua lo stesso.
+static uint32_t connTs = 0;
+
+static void wfOpen() {
+  if (!wfEnabled || !snd.connected) return;
+  char path[48];
+  snprintf(path, sizeof(path), "/kiwi/%lu/W/F", (unsigned long)connTs);
+  char h[64]; uint16_t pt;
+  if (!openRaw(wf, hostBuf, portBuf, path, h, sizeof(h), &pt)) {
+    Serial.println("[kiwi] spettro non disponibile su questo ricevitore");
+    kiwiWfAvailable = false;
+    return;
+  }
+  kiwiWfAvailable = true;
+  wfDebugLeft = 3;
+  sendTxt(wf, "SET auth t=kiwi p=");
+  sendTxt(wf, "SERVER DE CLIENT KIWISDRTAB5 W/F");
+  sendWfZoom();
+  sendTxt(wf, "SET maxdb=0 mindb=-100");
+  sendTxt(wf, "SET wf_speed=3");
+  sendTxt(wf, "SET wf_comp=0");
+}
 
 static void beginConnection(const char *host, uint16_t port) {
-  connected = false;
+  closeConn(snd); closeConn(wf);
   kiwiAudioFlowing = false;
+  kiwiWfAvailable = false;
+  kiwiWfCount = 0;
   audioReset();
   adpcmReset();
   cwBegin();
@@ -378,37 +483,35 @@ static void beginConnection(const char *host, uint16_t port) {
     wantRetry = true; discAt = millis(); kiwiState = KS_RETRY_WAIT;
     return;
   }
+  connTs = millis();
   char path[48];
-  snprintf(path, sizeof(path), "/kiwi/%lu/SND", (unsigned long)millis());
-  if (!openRaw(host, port, path)) {
+  snprintf(path, sizeof(path), "/kiwi/%lu/SND", (unsigned long)connTs);
+  if (!openRaw(snd, host, port, path, hostBuf, sizeof(hostBuf), &portBuf)) {
     setStatus(T("Ricevitore non raggiungibile, riprovo...", "Receiver unreachable, retrying..."));
     wantRetry = true; discAt = millis(); kiwiState = KS_RETRY_WAIT;
     return;
   }
-  parserReset();
-  connected = true;
   kiwiState = KS_RECEIVING;
   setStatus("");
-  sendTxt("SET auth t=kiwi p=");
-  sendTxt("SERVER DE CLIENT KIWISDRTAB5 SND");
-  sendTxt("SET AR OK in=12000 out=44100");
-  sendTxt("SET squelch=0 max=0");
-  sendTxt("SET genattn=0");
-  sendTxt("SET gen=0 mix=-1");
-  sendTxt("SET compression=1");
-  sendTxt("SET ident_user=IU1OLR-Tab5");
-  sendTxt("SET agc=1 hang=1 thresh=-100 slope=3 decay=3000 manGain=50");
+  sendTxt(snd, "SET auth t=kiwi p=");
+  sendTxt(snd, "SERVER DE CLIENT KIWISDRTAB5 SND");
+  sendTxt(snd, "SET AR OK in=12000 out=44100");
+  sendTxt(snd, "SET squelch=0 max=0");
+  sendTxt(snd, "SET genattn=0");
+  sendTxt(snd, "SET gen=0 mix=-1");
+  sendTxt(snd, "SET compression=1");
+  sendTxt(snd, "SET ident_user=IU1OLR-Tab5");
+  sendTxt(snd, "SET agc=1 hang=1 thresh=-100 slope=3 decay=3000 manGain=50");
   sendTune();
   kiwiTuneDirty = false;
-  lastKeepalive = millis();
+  wfOpen();
 }
 
 static void disconnect() {
-  if (connected) sendFrame(8, (const uint8_t *)"\x03\xE8", 2);
-  cl.stop();
-  connected = false;
+  closeConn(snd); closeConn(wf);
   wantRetry = false;
   kiwiAudioFlowing = false;
+  kiwiWfAvailable = false;
   audioReset();
   adpcmReset();
   M5.Speaker.stop(0);
@@ -418,102 +521,88 @@ static void disconnect() {
 
 static void lostConnection(const char *why) {
   Serial.printf("[kiwi] connessione persa: %s\n", why);
-  cl.stop();
-  connected = false;
+  closeConn(snd); closeConn(wf);
   kiwiAudioFlowing = false;
   wantRetry = true; discAt = millis();
   kiwiState = KS_RETRY_WAIT;
   if (!kiwiStatusMsg[0]) setStatus(T("Connessione persa, riprovo...", "Connection lost, retrying..."));
 }
 
-// ---------- parser dei frame WebSocket (identico ad ADV SDR) ----------
-enum { S_HDR, S_EXT, S_BODY };
-static uint8_t st = S_HDR;
-static uint8_t hdr[2], ext[8];
-static uint8_t hdrHave = 0, extNeed = 0, extHave = 0;
-static uint8_t op = 0, fin = 0, masked = 0, mkey[4];
-static uint32_t len = 0, got = 0;
-static uint8_t rx[4096];
-static size_t rxLen = 0;
-static uint8_t ctl[128];
-
-static void parserReset() { st = S_HDR; hdrHave = 0; rxLen = 0; }
-
-static void deliver() {
-  if (rxLen >= 3) {
-    if (memcmp(rx, "MSG", 3) == 0) handleMsg(rx + 3, rxLen - 3);
-    else if (memcmp(rx, "SND", 3) == 0) handleSnd(rx + 3, rxLen - 3);
-  }
-  rxLen = 0;
-}
-
-static void poll() {
-  if (!connected) return;
+// Legge i frame in arrivo su "c"; per ogni messaggio completo chiama onApp.
+// Ritorna false se la connessione e' stata chiusa dal server.
+static bool pollConn(WsConn &c, void (*onApp)(WsConn &)) {
+  if (!c.connected) return true;
   int guard = 0;
-  while (cl.available() && guard++ < 400) {
-    if (st == S_HDR) {
-      int r = cl.read(hdr + hdrHave, 2 - hdrHave);
+  while (c.cl.available() && guard++ < 400) {
+    if (c.st == 0) {
+      int r = c.cl.read(c.hdr + c.hdrHave, 2 - c.hdrHave);
       if (r <= 0) break;
-      hdrHave += r;
-      if (hdrHave < 2) continue;
-      fin = hdr[0] >> 7; op = hdr[0] & 15; masked = hdr[1] >> 7;
-      uint8_t l7 = hdr[1] & 127;
-      extNeed = (l7 == 126 ? 2 : (l7 == 127 ? 8 : 0)) + (masked ? 4 : 0);
-      extHave = 0; len = l7; got = 0;
-      if (extNeed) st = S_EXT;
-      else if (len == 0) { if (op == 1 || op == 2) deliver(); hdrHave = 0; }
-      else st = S_BODY;
-    } else if (st == S_EXT) {
-      int r = cl.read(ext + extHave, extNeed - extHave);
+      c.hdrHave += r;
+      if (c.hdrHave < 2) continue;
+      c.fin = c.hdr[0] >> 7; c.op = c.hdr[0] & 15; c.masked = c.hdr[1] >> 7;
+      uint8_t l7 = c.hdr[1] & 127;
+      c.extNeed = (l7 == 126 ? 2 : (l7 == 127 ? 8 : 0)) + (c.masked ? 4 : 0);
+      c.extHave = 0; c.len = l7; c.got = 0;
+      if (c.extNeed) c.st = 1;
+      else if (c.len == 0) { if (c.op <= 2) { onApp(c); c.rxLen = 0; } c.hdrHave = 0; }
+      else c.st = 2;
+    } else if (c.st == 1) {
+      int r = c.cl.read(c.ext + c.extHave, c.extNeed - c.extHave);
       if (r <= 0) break;
-      extHave += r;
-      if (extHave < extNeed) continue;
-      uint8_t l7 = hdr[1] & 127, o = 0;
-      if (l7 == 126) { len = (ext[0] << 8) | ext[1]; o = 2; }
+      c.extHave += r;
+      if (c.extHave < c.extNeed) continue;
+      uint8_t l7 = c.hdr[1] & 127, o = 0;
+      if (l7 == 126) { c.len = (c.ext[0] << 8) | c.ext[1]; o = 2; }
       else if (l7 == 127) {
-        if (ext[0] | ext[1] | ext[2] | ext[3]) len = 0xFFFFFFF0u;
-        else len = ((uint32_t)ext[4] << 24) | ((uint32_t)ext[5] << 16) | ((uint32_t)ext[6] << 8) | ext[7];
+        if (c.ext[0] | c.ext[1] | c.ext[2] | c.ext[3]) c.len = 0xFFFFFFF0u;
+        else c.len = ((uint32_t)c.ext[4] << 24) | ((uint32_t)c.ext[5] << 16) | ((uint32_t)c.ext[6] << 8) | c.ext[7];
         o = 8;
       }
-      if (masked) memcpy(mkey, ext + o, 4);
-      got = 0;
-      if (len == 0) { if (op == 1 || op == 2) deliver(); st = S_HDR; hdrHave = 0; }
-      else st = S_BODY;
+      if (c.masked) memcpy(c.mkey, c.ext + o, 4);
+      c.got = 0;
+      if (c.len == 0) { if (c.op <= 2) { onApp(c); c.rxLen = 0; } c.st = 0; c.hdrHave = 0; }
+      else c.st = 2;
     } else {
-      bool isCtl = op >= 8;
-      uint32_t want = len - got;
+      bool isCtl = c.op >= 8;
+      uint32_t want = c.len - c.got;
       uint8_t *dst; size_t room;
-      if (isCtl) { room = (len > sizeof(ctl)) ? 0 : want; dst = ctl + got; }
-      else if (rxLen + len > sizeof(rx)) {   // troppo grande: scartato
+      if (isCtl) { room = (c.len > sizeof(c.ctl)) ? 0 : want; dst = c.ctl + c.got; }
+      else if (c.rxLen + c.len > sizeof(c.rx)) {   // troppo grande: scartato
         uint8_t scratch[128];
         size_t tr = want < sizeof(scratch) ? want : sizeof(scratch);
-        int r = cl.read(scratch, tr);
+        int r = c.cl.read(scratch, tr);
         if (r <= 0) break;
-        got += r;
-        if (got >= len) { rxLen = 0; st = S_HDR; hdrHave = 0; }
+        c.got += r;
+        if (c.got >= c.len) { c.rxLen = 0; c.st = 0; c.hdrHave = 0; }
         continue;
-      } else { room = want; dst = rx + rxLen + got; }
+      } else { room = want; dst = c.rx + c.rxLen + c.got; }
       if (room > want) room = want;
-      if (room == 0) { got = len; continue; }
-      int r = cl.read(dst, room);
+      if (room == 0) { c.got = c.len; continue; }
+      int r = c.cl.read(dst, room);
       if (r <= 0) break;
-      got += r;
-      if (got >= len) {
-        if (masked) { uint8_t *b = isCtl ? ctl : (rx + rxLen); for (uint32_t i = 0; i < len; i++) b[i] ^= mkey[i & 3]; }
+      c.got += r;
+      if (c.got >= c.len) {
+        if (c.masked) { uint8_t *b = isCtl ? c.ctl : (c.rx + c.rxLen); for (uint32_t i = 0; i < c.len; i++) b[i] ^= c.mkey[i & 3]; }
         bool app = false;
-        if (op == 0 || op == 1 || op == 2) { rxLen += len; if (fin) { deliver(); app = true; } }
-        else if (op == 8) {
-          int code = (len >= 2) ? ((ctl[0] << 8) | ctl[1]) : 0;
-          char m[48]; snprintf(m, sizeof(m), "close frame, codice %d", code);
-          lostConnection(m);
-          return;
-        } else if (op == 9) sendFrame(10, ctl, len);
-        st = S_HDR; hdrHave = 0;
-        if (app) break;   // un frame per giro: il task torna a servire l'audio
+        if (c.op <= 2) { c.rxLen += c.len; if (c.fin) { onApp(c); c.rxLen = 0; app = true; } }
+        else if (c.op == 8) { c.st = 0; c.hdrHave = 0; return false; }
+        else if (c.op == 9) sendFrame(c, 10, c.ctl, c.len);
+        c.st = 0; c.hdrHave = 0;
+        if (app) break;   // un messaggio per giro: il task torna a servire l'audio
       }
     }
   }
-  if (connected && !cl.connected()) lostConnection("TCP chiuso dal server");
+  return c.cl.connected();
+}
+
+static void onSndApp(WsConn &c) {
+  if (c.rxLen < 3) return;
+  if (memcmp(c.rx, "MSG", 3) == 0) handleMsg(c.rx + 3, c.rxLen - 3);
+  else if (memcmp(c.rx, "SND", 3) == 0) handleSnd(c.rx + 3, c.rxLen - 3);
+}
+static void onWfApp(WsConn &c) {
+  if (c.rxLen < 3) return;
+  if (memcmp(c.rx, "W/F", 3) == 0) handleWf(c.rx + 3, c.rxLen - 3);
 }
 
 static void taskFn(void *) {
@@ -521,18 +610,29 @@ static void taskFn(void *) {
     if (kiwiReqDisconnect) { kiwiReqDisconnect = false; disconnect(); }
     if (kiwiReqConnect) {
       kiwiReqConnect = false;
-      if (connected) disconnect();
       kiwiStatusMsg[0] = 0;
       beginConnection(kiwiReqHost, kiwiReqPort);
     }
-    if (connected) {
-      poll();
-      if (kiwiTuneDirty) { kiwiTuneDirty = false; sendTune(); }
-      if (millis() - lastKeepalive > 1000) { sendTxt("SET keepalive"); lastKeepalive = millis(); }
+    if (snd.connected) {
+      if (!pollConn(snd, onSndApp)) { lostConnection("SND chiuso dal server"); }
+      else {
+        if (kiwiTuneDirty) {
+          kiwiTuneDirty = false; sendTune();
+          if (wf.connected && fabsf(wfCenter() - wfSentCf) > 0.001f) sendWfZoom();
+        }
+        if (millis() - snd.lastKeepalive > 1000) { sendTxt(snd, "SET keepalive"); snd.lastKeepalive = millis(); }
+      }
+    }
+    if (wf.connected) {
+      if (!pollConn(wf, onWfApp)) { closeConn(wf); kiwiWfAvailable = false; Serial.println("[kiwi] spettro chiuso dal server"); }
+      else {
+        if (wfDirtyZoom) { wfDirtyZoom = false; sendWfZoom(); }
+        if (millis() - wf.lastKeepalive > 1000) { sendTxt(wf, "SET keepalive"); wf.lastKeepalive = millis(); }
+      }
     }
     audioService();
     if (kiwiCwReset) { kiwiCwReset = false; cwBegin(); }
-    if (wantRetry && !connected && millis() - discAt >= RETRY_MS) {
+    if (wantRetry && !snd.connected && millis() - discAt >= RETRY_MS) {
       wantRetry = false;
       Serial.println("[kiwi] riprovo...");
       kiwiStatusMsg[0] = 0;
@@ -545,6 +645,13 @@ static void taskFn(void *) {
 }
 
 } // namespace kiwi_
+
+inline void kiwiSetWfZoom(int z) {
+  if (z < 4) z = 4;
+  if (z > 13) z = 13;
+  kiwiWfZoom = z;
+  kiwi_::wfDirtyZoom = true;
+}
 
 inline void kiwiStartTask() {
   kiwi_::ring = (int16_t *)heap_caps_malloc(kiwi_::RING_CAP * sizeof(int16_t), MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);

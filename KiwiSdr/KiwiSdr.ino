@@ -23,7 +23,9 @@
 #include "app_config.h"
 #include "settings.h"
 #include "kiwi_client.h"
+#include "kiwi_list.h"
 #include "splash_image.h"
+#include "freertos/queue.h"
 
 // ----------------------------------------------------------------------------
 //  Stato interfaccia
@@ -40,10 +42,11 @@ static uint8_t mode = M_LSB;
 static int curBand = 3;
 static char rxName[64] = "";
 
+static bool specForce = false;   // ridisegno dello spettro richiesto (cambio frequenza/modo)
 static bool settingsDirty = false;
 static uint32_t settingsDirtyAt = 0;
 
-// lista ricevitori: 0 = Preferiti, 1..N_REGIONS = zone
+// scheda dell'elenco ricevitori (vedi TAB_* piu' sotto)
 static int listTab = 0;
 
 // ----------------------------------------------------------------------------
@@ -76,6 +79,7 @@ enum {
   B_WIFI = 650, B_WIFI_SCAN, B_WIFI_BACK, B_WIFI_UP, B_WIFI_DN,
   B_WIFI_NET0 = 660,       // 660..669 reti trovate
   B_WIFI_FORGET0 = 680,    // 680..683 reti salvate da togliere
+  B_ZOOM_IN = 690, B_ZOOM_OUT, B_SPEC, B_LIST_UP, B_LIST_DN, B_LIST_REFRESH, B_LOCATOR,
   B_KEY0 = 700,            // tastiera
 };
 
@@ -302,6 +306,7 @@ static void setFreq(float khz, bool fromBandKey = false) {
   markDirty();
   if (screen == SCR_RX) {
     drawFreq();
+    specForce = true;
     if (bandChanged) drawBandRow();
     if (modeChanged) { drawModeRow(); drawCwPanel(true); kiwiCwReset = true; }
   }
@@ -335,12 +340,13 @@ static void freqEntered(const char *s) {
 // ----------------------------------------------------------------------------
 // Geometria (1280x720 orizzontale)
 static const int TOP_H = 64;
-static const int FQ_Y = 76, FQ_H = 170;
+static const int SP_X = 20, SP_Y = 70, SP_W = 1130, SP_H = 130;   // spettro
+static const int FQ_Y = 208, FQ_H = 128;
 static const int FQ_X = 280, FQ_W = 720;          // area frequenza (sprite)
-static const int SM_Y = 256, SM_H = 50;           // S-meter
-static const int BAND_Y = 318, BAND_H = 84;
-static const int MODE_Y = 414, MODE_H = 84;
-static const int CW_Y = 510;
+static const int SM_Y = 344, SM_H = 44;           // S-meter
+static const int BAND_Y = 396, BAND_H = 70;
+static const int MODE_Y = 474, MODE_H = 70;
+static const int CW_Y = 552;
 
 static M5Canvas freqSpr(&M5.Display);
 static bool freqSprOk = false;
@@ -381,10 +387,10 @@ static void drawFreq() {
   g->fillRect(ox, oy, FQ_W, FQ_H, Col::BG);
   g->drawRoundRect(ox, oy, FQ_W, FQ_H, 14, Col::BORDER);
   g->setFont(&fonts::Font7);
-  g->setTextSize(2);
+  g->setTextSize(1.6f);
   g->setTextDatum(textdatum_t::middle_center);
   g->setTextColor(Col::FREQ, Col::BG);
-  g->drawString(mhz, ox + FQ_W / 2, oy + FQ_H / 2 - 12);
+  g->drawString(mhz, ox + FQ_W / 2, oy + 50);
   g->setFont(&fonts::FreeSansBold12pt7b);
   g->setTextSize(1);
   g->setTextDatum(textdatum_t::bottom_left);
@@ -457,11 +463,11 @@ static void drawModeRow() {
 }
 
 // --- pannello decoder CW ---
-#define CW_LINES 5
+#define CW_LINES 3
 #define CW_COLS 84
 static char cwLines[CW_LINES][CW_COLS + 1];
 static int cwCol = 0;
-static const int CW_TXT_Y = CW_Y + 60, CW_LINE_H = 28;
+static const int CW_TXT_Y = CW_Y + 56, CW_LINE_H = 30;
 
 static void cwClear() { memset(cwLines, 0, sizeof(cwLines)); cwCol = 0; }
 
@@ -517,6 +523,102 @@ static void cwAppend(const char *s, int n) {
   else drawCwLine(CW_LINES - 1);
 }
 
+
+// --- spettro -------------------------------------------------------------------
+static M5Canvas specSpr(&M5.Display);
+static bool specSprOk = false;
+static float specAvg[SP_W];
+static uint32_t specSeqDrawn = 0;
+static const float SP_DB_MIN = -125.0f, SP_DB_MAX = -35.0f;
+
+static int passbandCenterHz() {
+  int bw = currentBw();
+  if (mode == M_LSB) return -(SSB_LOW_CUT + bw / 2);
+  if (mode == M_USB) return SSB_LOW_CUT + bw / 2;
+  if (mode == M_CW) return CW_PITCH;
+  return 0;
+}
+
+static void drawSpectrum(bool force) {
+  if (!specSprOk) return;
+  uint32_t seq = kiwiWfSeq;
+  if (!force && seq == specSeqDrawn) return;
+  specSeqDrawn = seq;
+  M5Canvas &g = specSpr;
+  const int w = SP_W, h = SP_H, plotH = h - 22;
+  g.fillSprite(Col::BG);
+  float span = kiwiWfSpanKhz, cf = kiwiWfCenterKhz;
+  bool have = kiwiWfAvailable && kiwiWfCount > 0 && span > 0;
+  // banda passante
+  if (have) {
+    int bw = currentBw(), pc = passbandCenterHz();
+    float lo = freqKhz + (pc - bw / 2) / 1000.0f, hi = freqKhz + (pc + bw / 2) / 1000.0f;
+    int x1 = (int)((lo - (cf - span / 2)) / span * w), x2 = (int)((hi - (cf - span / 2)) / span * w);
+    if (x2 - x1 < 2) x2 = x1 + 2;
+    g.fillRect(x1, 0, x2 - x1, plotH, Col::ACCENT_D);
+  }
+  // griglia ogni 20 dB
+  for (float db = -120; db <= SP_DB_MAX; db += 20) {
+    int y = plotH - (int)((db - SP_DB_MIN) / (SP_DB_MAX - SP_DB_MIN) * plotH);
+    g.drawFastHLine(0, y, w, Col::PANEL2);
+  }
+  if (have) {
+    int cnt = kiwiWfCount;
+    int prevY = -1;
+    for (int x = 0; x < w; x++) {
+      int b0 = x * cnt / w, b1 = (x + 1) * cnt / w;
+      if (b1 <= b0) b1 = b0 + 1;
+      int v = 0;
+      for (int b = b0; b < b1 && b < cnt; b++) if (kiwiWfBins[b] > v) v = kiwiWfBins[b];
+      float db = v - 255.0f;
+      specAvg[x] = force ? db : specAvg[x] * 0.5f + db * 0.5f;   // media leggera tra un quadro e l'altro
+      int y = plotH - (int)((specAvg[x] - SP_DB_MIN) / (SP_DB_MAX - SP_DB_MIN) * plotH);
+      if (y < 0) y = 0;
+      if (y > plotH) y = plotH;
+      g.drawFastVLine(x, y, plotH - y, (uint32_t)0x1F6F4F);
+      if (prevY >= 0) g.drawLine(x - 1, prevY, x, y, Col::OK); else g.drawPixel(x, y, Col::OK);
+      prevY = y;
+    }
+    // frequenza sintonizzata
+    int xc = (int)((freqKhz - (cf - span / 2)) / span * w);
+    g.drawFastVLine(xc, 0, plotH, Col::ERR);
+    // scala sotto
+    char l[24], r[24], m[32];
+    snprintf(l, sizeof(l), "%.1f", cf - span / 2);
+    snprintf(r, sizeof(r), "%.1f", cf + span / 2);
+    if (span >= 10) snprintf(m, sizeof(m), T("span %.0f kHz  -  tocca un segnale", "span %.0f kHz  -  tap a signal"), span);
+    else snprintf(m, sizeof(m), T("span %.1f kHz  -  tocca un segnale", "span %.1f kHz  -  tap a signal"), span);
+    g.setFont(&fonts::FreeSans9pt7b); g.setTextSize(1);
+    g.setTextColor(Col::DIM, Col::BG);
+    g.setTextDatum(textdatum_t::bottom_left);   g.drawString(l, 2, h - 1);
+    g.setTextDatum(textdatum_t::bottom_right);  g.drawString(r, w - 2, h - 1);
+    g.setTextDatum(textdatum_t::bottom_center); g.drawString(m, w / 2, h - 1);
+  } else {
+    g.setFont(&fonts::FreeSans12pt7b); g.setTextSize(1);
+    g.setTextColor(Col::DIM, Col::BG);
+    g.setTextDatum(textdatum_t::middle_center);
+    g.drawString(kiwiState == KS_RECEIVING ? T("Spettro in arrivo...", "Waiting for spectrum...") : T("Spettro: non connesso", "Spectrum: not connected"), w / 2, h / 2);
+  }
+  g.drawRect(0, 0, w, plotH + 1, Col::BORDER);
+  specSpr.pushSprite(SP_X, SP_Y);
+}
+
+static void spectrumTap(int x) {
+  float span = kiwiWfSpanKhz, cf = kiwiWfCenterKhz;
+  if (!kiwiWfAvailable || span <= 0) return;
+  float f = cf - span / 2 + (float)(x - SP_X) / SP_W * span;   // frequenza toccata
+  f -= passbandCenterHz() / 1000.0f;                          // il segnale cade al centro della banda passante
+  int step = TUNE_STEPS[S.stepIdx] < 100 ? TUNE_STEPS[S.stepIdx] : 100;
+  long hz = lroundf(f * 1000.0f / step) * step;
+  setFreq(hz / 1000.0f);
+}
+
+static void drawZoomButtons() {
+  int x = SP_X + SP_W + 10, w = SW - 20 - x;
+  button(B_ZOOM_IN,  x, SP_Y,      w, 56, "+", false, &fonts::FreeSansBold18pt7b);
+  button(B_ZOOM_OUT, x, SP_Y + 64, w, 56, "-", false, &fonts::FreeSansBold18pt7b);
+}
+
 static void drawRx() {
   applyRotation();
   D.fillScreen(Col::BG);
@@ -529,6 +631,9 @@ static void drawRx() {
   button(B_UP,       1010, FQ_Y, 120, FQ_H, ">",  false, &fonts::FreeSansBold24pt7b);
   button(B_UP_BIG,   1140, FQ_Y, 120, FQ_H, ">>", false, &fonts::FreeSansBold24pt7b);
   btnAdd(FQ_X, FQ_Y, FQ_W, FQ_H, B_FREQ);
+  btnAdd(SP_X, SP_Y, SP_W, SP_H, B_SPEC);
+  drawZoomButtons();
+  drawSpectrum(true);
   drawFreq();
   drawSmeter(true);
   drawStepButton();
@@ -548,6 +653,9 @@ static void rxTouch(const TouchDetail &t) {
     if (id == B_FREQ) { dragging = true; dragStartX = t.x; dragLastSteps = 0; dragMaxMove = 0; return; }
     dragging = false;
     if (id < 0) return;
+    if (id == B_SPEC) { spectrumTap(t.x); return; }
+    if (id == B_ZOOM_IN) { kiwiSetWfZoom(kiwiWfZoom + 1); return; }
+    if (id == B_ZOOM_OUT) { kiwiSetWfZoom(kiwiWfZoom - 1); return; }
     if (id >= B_BAND0 && id < B_BAND0 + N_BANDS) { selectBand(id - B_BAND0); return; }
     if (id >= B_MODE0 && id < B_MODE0 + M_COUNT) {
       mode = id - B_MODE0;
@@ -627,52 +735,173 @@ static void manualEntered(const char *s) {
   connectTo(host.c_str(), host.c_str(), port);
 }
 
+// --- schede dell'elenco ---
+enum { TAB_FAV = 0, TAB_NEAR, TAB_IT, TAB_EU, TAB_NA, TAB_SA, TAB_AS, TAB_OC, TAB_AF, N_TABS };
+static const char *TAB_IT_L[N_TABS] = { "Preferiti", "Vicini", "Italia", "Europa", "Nord Am.", "Sud Am.", "Asia", "Oceania", "Africa" };
+static const char *TAB_EN_L[N_TABS] = { "Favourites", "Nearby", "Italy", "Europe", "N. America", "S. America", "Asia", "Oceania", "Africa" };
+static const uint8_t TAB_MASK[N_TABS] = { 0, 0, PR_IT, PR_EU, PR_NA, PR_SA, PR_AS, PR_OC, PR_AF };
+
+static int16_t *tabIdx = nullptr;   // indici in pub[] della scheda attuale
+static float *tabDist = nullptr;
+static int tabCount = 0;
+static int listPage = 0;
+static const int LIST_ROWS = 7;
+static bool listDownloaded = false;   // elenco gia' scaricato in questa sessione
+static float myLat = NAN, myLon = NAN;
+
+static void updateMyPos() {
+  float la, lo;
+  if (locatorToLatLon(S.locator, la, lo)) { myLat = la; myLon = lo; } else { myLat = NAN; myLon = NAN; }
+}
+
+static float rxDist(const PubRx &r) {
+  if (isnan(myLat) || isnan(r.lat)) return NAN;
+  return distKm(myLat, myLon, r.lat, r.lon);
+}
+
+static void buildTab() {
+  tabCount = 0;
+  if (listTab == TAB_FAV) return;
+  if (!tabIdx) {
+    tabIdx = (int16_t *)heap_caps_malloc(sizeof(int16_t) * PUB_MAX, MALLOC_CAP_SPIRAM);
+    tabDist = (float *)heap_caps_malloc(sizeof(float) * PUB_MAX, MALLOC_CAP_SPIRAM);
+    if (!tabIdx || !tabDist) return;
+  }
+  for (int i = 0; i < pubCount; i++) {
+    if (listTab == TAB_NEAR) { if (isnan(myLat) || isnan(pub[i].lat)) continue; }
+    else if (!(pubRegion(pub[i]) & TAB_MASK[listTab])) continue;
+    tabIdx[tabCount] = i;
+    tabDist[tabCount] = rxDist(pub[i]);
+    tabCount++;
+  }
+  // ordine: per distanza se c'e' il locatore, altrimenti per nome
+  for (int i = 1; i < tabCount; i++) {   // insertion sort: poche centinaia di voci
+    int16_t ki = tabIdx[i]; float kd = tabDist[i];
+    int j = i - 1;
+    while (j >= 0) {
+      bool after;
+      if (!isnan(kd) || !isnan(tabDist[j])) after = isnan(tabDist[j]) ? true : (!isnan(kd) && tabDist[j] > kd);
+      else after = strcasecmp(pub[tabIdx[j]].name, pub[ki].name) > 0;
+      if (!after) break;
+      tabIdx[j + 1] = tabIdx[j]; tabDist[j + 1] = tabDist[j]; j--;
+    }
+    tabIdx[j + 1] = ki; tabDist[j + 1] = kd;
+  }
+  if (listTab == TAB_NEAR && tabCount > 60) tabCount = 60;
+}
+
+static void listProgress(int n) {
+  char m[64]; snprintf(m, sizeof(m), T("Scarico l'elenco... %d ricevitori", "Downloading list... %d receivers"), n);
+  D.fillRect(350, TOP_H + 16, SW - 370, 40, Col::BG);
+  textAt(m, 350, TOP_H + 36, &fonts::FreeSans12pt7b, Col::WARN, Col::BG, textdatum_t::middle_left);
+}
+
+static void downloadList() {
+  listProgress(0);
+  int n = pubDownload(listProgress);
+  listDownloaded = true;
+  if (n < 0) Serial.println("[list] download non riuscito");
+  buildTab();
+}
+
 static void drawList() {
   applyRotation();
   D.fillScreen(Col::BG);
   btnReset();
+  updateMyPos();
   D.fillRect(0, 0, SW, TOP_H, Col::PANEL);
-  textAt(APP_NAME " Tab5", 20, TOP_H / 2, &fonts::FreeSansBold18pt7b, Col::ACCENT2, Col::PANEL, textdatum_t::middle_left);
+  textAt(APP_NAME, 20, TOP_H / 2, &fonts::FreeSansBold18pt7b, Col::ACCENT2, Col::PANEL, textdatum_t::middle_left);
+  button(B_LANG, 210, 8, 90, TOP_H - 16, langEn() ? "EN" : "IT", true);
+  button(B_WIFI, 310, 8, 120, TOP_H - 16, "WiFi", false, &fonts::FreeSansBold12pt7b, Col::ACCENT);
+  char lb[32]; snprintf(lb, sizeof(lb), "QTH %s", S.locator.length() ? S.locator.c_str() : "?");
+  button(B_LOCATOR, 440, 8, 200, TOP_H - 16, lb, false, &fonts::FreeSansBold12pt7b, S.locator.length() ? Col::TEXT : Col::WARN);
   char w[80];
   if (WiFi.status() == WL_CONNECTED) snprintf(w, sizeof(w), "WiFi %s  %d dBm", WiFi.SSID().c_str(), (int)WiFi.RSSI());
   else snprintf(w, sizeof(w), "%s", T("WiFi non connesso", "WiFi not connected"));
-  button(B_LANG, 330, 8, 110, TOP_H - 16, langEn() ? "EN" : "IT", true);
-  button(B_WIFI, 450, 8, 140, TOP_H - 16, "WiFi", false, &fonts::FreeSansBold12pt7b, Col::ACCENT);
   textAt(w, SW - 20, TOP_H / 2, &fonts::FreeSans12pt7b, WiFi.status() == WL_CONNECTED ? Col::OK : Col::ERR, Col::PANEL, textdatum_t::middle_right);
 
-  // colonna sinistra: ultimo usato + schede
-  int y = TOP_H + 16;
+  // colonna sinistra: ultimo usato, schede (2 colonne), manuale, aggiorna
+  int y = TOP_H + 12;
   if (S.lastHost.length()) {
-    char l[96]; snprintf(l, sizeof(l), T("Ultimo: %s", "Last: %s"), S.lastName.length() ? S.lastName.c_str() : S.lastHost.c_str());
-    button(B_LIST_LAST, 20, y, 300, 90, T("Riprendi ultimo", "Resume last"), true, &fonts::FreeSansBold12pt7b, Col::OK);
-    textAt(l, 20, y + 100, &fonts::FreeSans9pt7b, Col::DIM, Col::BG);
-    y += 130;
+    button(B_LIST_LAST, 20, y, 310, 66, T("Riprendi ultimo", "Resume last"), true, &fonts::FreeSansBold12pt7b, Col::OK);
+    char l[96]; snprintf(l, sizeof(l), "%s", S.lastName.length() ? S.lastName.c_str() : S.lastHost.c_str());
+    D.setFont(&fonts::FreeSans9pt7b);
+    textAt(l, 20, y + 72, &fonts::FreeSans9pt7b, Col::DIM, Col::BG);
+    y += 100;
   }
-  button(B_LIST_TAB0, 20, y, 300, 70, T("Preferiti", "Favourites"), listTab == 0); y += 80;
-  for (int r = 0; r < N_REGIONS; r++) { button(B_LIST_TAB0 + 1 + r, 20, y, 300, 70, T(REGIONS[r].labelIt, REGIONS[r].labelEn), listTab == 1 + r); y += 80; }
-  button(B_LIST_MANUAL, 20, y, 300, 70, T("Manuale...", "Manual..."), false, &fonts::FreeSansBold12pt7b, Col::ACCENT2);
+  for (int t = 0; t < N_TABS; t++) {
+    int col = t % 2, row = t / 2;
+    button(B_LIST_TAB0 + t, 20 + col * 160, y + row * 64, 150, 56, T(TAB_IT_L[t], TAB_EN_L[t]), listTab == t);
+  }
+  y += ((N_TABS + 1) / 2) * 64 + 6;
+  button(B_LIST_MANUAL, 20, y, 150, 56, T("Manuale", "Manual"), false, &fonts::FreeSansBold12pt7b, Col::ACCENT2);
+  button(B_LIST_REFRESH, 180, y, 150, 56, T("Aggiorna", "Refresh"), false, &fonts::FreeSansBold12pt7b, Col::ACCENT);
 
-  // colonna destra: righe ricevitori
-  int x = 350, rw = SW - x - 20, rh = 84, ry = TOP_H + 16;
-  int count = (listTab == 0) ? S.favCount : REGIONS[listTab - 1].count;
-  if (count == 0) {
-    textAt(listTab == 0 ? T("Nessun preferito: usa \"Manuale...\" per aggiungerne uno", "No favourites yet: use \"Manual...\" to add one") : T("Nessun ricevitore in questa zona", "No receivers in this area"),
-           x, ry + 30, &fonts::FreeSans12pt7b, Col::DIM, Col::BG);
+  // colonna destra
+  int x = 350, rw = SW - x - 150, rh = 76, ry = TOP_H + 12;
+  int count;
+  if (listTab == TAB_FAV) count = S.favCount;
+  else count = tabCount;
+  char head[96];
+  if (listTab == TAB_FAV) snprintf(head, sizeof(head), "%s", T("Preferiti", "Favourites"));
+  else if (pubCount == 0) snprintf(head, sizeof(head), "%s", T("Elenco non scaricato: tocca Aggiorna", "List not downloaded: tap Refresh"));
+  else snprintf(head, sizeof(head), T("%d ricevitori  (elenco: %d in tutto)", "%d receivers  (list: %d total)"), count, pubCount);
+  textAt(head, x, ry + 12, &fonts::FreeSans12pt7b, Col::DIM, Col::BG, textdatum_t::middle_left);
+  ry += 32;
+  if (listTab == TAB_NEAR && isnan(myLat))
+    textAt(T("Imposta il locatore (tasto QTH in alto)", "Set your locator (QTH button at the top)"), x, ry + 30, &fonts::FreeSans12pt7b, Col::WARN, Col::BG);
+  else if (count == 0 && listTab == TAB_FAV)
+    textAt(T("Nessun preferito: si aggiungono collegandosi", "No favourites yet: they are added when you connect"), x, ry + 30, &fonts::FreeSans12pt7b, Col::DIM, Col::BG);
+
+  int pages = (count + LIST_ROWS - 1) / LIST_ROWS;
+  if (listPage >= pages) listPage = pages > 0 ? pages - 1 : 0;
+  int first = listPage * LIST_ROWS;
+  for (int i = first; i < count && i < first + LIST_ROWS; i++) {
+    const char *name, *host, *loc = ""; uint16_t port; char inf[64] = "";
+    if (listTab == TAB_FAV) { name = S.favs[i].name.c_str(); host = S.favs[i].host.c_str(); port = S.favs[i].port; }
+    else {
+      const PubRx &r = pub[tabIdx[i]];
+      name = r.name; host = r.host; port = r.port; loc = r.loc;
+      float d = tabDist[i];
+      if (!isnan(d)) snprintf(inf, sizeof(inf), "%u/%u  %d km", r.users, r.umax, (int)d);
+      else snprintf(inf, sizeof(inf), "%u/%u", r.users, r.umax);
+    }
+    int yy = ry + (i - first) * (rh + 6);
+    int wRow = (listTab == TAB_FAV) ? rw - 120 : rw;
+    bool full = false;
+    if (listTab != TAB_FAV) { const PubRx &r = pub[tabIdx[i]]; full = r.umax > 0 && r.users >= r.umax; }
+    D.fillRoundRect(x, yy, wRow, rh, 10, Col::PANEL2);
+    D.drawRoundRect(x, yy, wRow, rh, 10, Col::BORDER);
+    D.setFont(&fonts::FreeSansBold12pt7b);
+    String nm = name;
+    while (nm.length() > 3 && D.textWidth(nm) > wRow - 200) nm.remove(nm.length() - 1);
+    textAt(nm.c_str(), x + 16, yy + 24, &fonts::FreeSansBold12pt7b, full ? Col::DIM : Col::TEXT, Col::PANEL2, textdatum_t::middle_left);
+    char hp[120];
+    if (loc[0]) snprintf(hp, sizeof(hp), "%s:%u  -  %s", host, port, loc); else snprintf(hp, sizeof(hp), "%s:%u", host, port);
+    String hs = hp;
+    D.setFont(&fonts::FreeSans9pt7b);
+    while (hs.length() > 3 && D.textWidth(hs) > wRow - 40) hs.remove(hs.length() - 1);
+    textAt(hs.c_str(), x + 16, yy + 56, &fonts::FreeSans9pt7b, Col::DIM, Col::PANEL2, textdatum_t::middle_left);
+    if (inf[0]) textAt(inf, x + wRow - 16, yy + 24, &fonts::FreeSans12pt7b, full ? Col::ERR : Col::OK, Col::PANEL2, textdatum_t::middle_right);
+    btnAdd(x, yy, wRow, rh, B_LIST_ROW0 + (i - first));
+    if (listTab == TAB_FAV) button(B_LIST_DEL0 + i, x + wRow + 8, yy, 112, rh, T("Togli", "Remove"), false, &fonts::FreeSansBold12pt7b, Col::ERR);
   }
-  for (int i = 0; i < count && i < 7; i++) {
-    String name, host; uint16_t port;
-    if (listTab == 0) { name = S.favs[i].name; host = S.favs[i].host; port = S.favs[i].port; }
-    else { name = REGIONS[listTab - 1].hosts[i].name; host = REGIONS[listTab - 1].hosts[i].host; port = REGIONS[listTab - 1].hosts[i].port; }
-    int yy = ry + i * (rh + 8);
-    int wRow = (listTab == 0) ? rw - 130 : rw;
-    D.fillRoundRect(x, yy, wRow, rh, 12, Col::PANEL2);
-    D.drawRoundRect(x, yy, wRow, rh, 12, Col::BORDER);
-    textAt(name.c_str(), x + 20, yy + 26, &fonts::FreeSansBold12pt7b, Col::TEXT, Col::PANEL2, textdatum_t::middle_left);
-    char hp[96]; snprintf(hp, sizeof(hp), "%s:%u", host.c_str(), port);
-    textAt(hp, x + 20, yy + 60, &fonts::FreeSans9pt7b, Col::DIM, Col::PANEL2, textdatum_t::middle_left);
-    btnAdd(x, yy, wRow, rh, B_LIST_ROW0 + i);
-    if (listTab == 0) button(B_LIST_DEL0 + i, x + wRow + 10, yy, 120, rh, T("Togli", "Remove"), false, &fonts::FreeSansBold12pt7b, Col::ERR);
+  if (pages > 1) {
+    int bx = SW - 130;
+    button(B_LIST_UP, bx, ry, 110, 150, "^", listPage > 0, &fonts::FreeSansBold24pt7b);
+    button(B_LIST_DN, bx, ry + 170, 110, 150, "v", listPage + 1 < pages, &fonts::FreeSansBold24pt7b);
+    char pg[16]; snprintf(pg, sizeof(pg), "%d/%d", listPage + 1, pages);
+    textAt(pg, bx + 55, ry + 350, &fonts::FreeSans12pt7b, Col::DIM, Col::BG, textdatum_t::middle_center);
   }
+}
+
+static void locatorEntered(const char *s) {
+  String l = s; l.trim(); l.toUpperCase();
+  float a, b;
+  if (!l.length() || locatorToLatLon(l, a, b)) { S.locator = l; settingsSave(); }
+  updateMyPos();
+  buildTab();
+  drawList();
 }
 
 static void listTouch(const TouchDetail &t) {
@@ -681,9 +910,19 @@ static void listTouch(const TouchDetail &t) {
   if (id < 0) return;
   if (id == B_WIFI) { openWifi(); return; }
   if (id == B_LANG) { langEn() = !langEn(); S.lang = langEn() ? 1 : 0; settingsSave(); drawList(); return; }
+  if (id == B_LOCATOR) { openKeypad(false, T("Locatore QTH (es. JN35TB)", "QTH locator (e.g. JN35TB)"), S.locator.c_str(), locatorEntered); return; }
   if (id == B_LIST_LAST) { connectTo(S.lastName.c_str(), S.lastHost.c_str(), S.lastPort); return; }
   if (id == B_LIST_MANUAL) { openKeypad(false, T("Indirizzo ricevitore (host:porta)", "Receiver address (host:port)"), "", manualEntered); return; }
-  if (id >= B_LIST_TAB0 && id <= B_LIST_TAB0 + N_REGIONS) { listTab = id - B_LIST_TAB0; drawList(); return; }
+  if (id == B_LIST_REFRESH) { downloadList(); drawList(); return; }
+  if (id == B_LIST_UP) { if (listPage > 0) { listPage--; drawList(); } return; }
+  if (id == B_LIST_DN) { listPage++; drawList(); return; }
+  if (id >= B_LIST_TAB0 && id < B_LIST_TAB0 + N_TABS) {
+    listTab = id - B_LIST_TAB0; listPage = 0;
+    if (listTab != TAB_FAV && !listDownloaded && WiFi.status() == WL_CONNECTED) downloadList();
+    else buildTab();
+    drawList();
+    return;
+  }
   if (id >= B_LIST_DEL0 && id < B_LIST_DEL0 + MAX_FAVS) {
     int i = id - B_LIST_DEL0;
     for (int k = i; k < S.favCount - 1; k++) S.favs[k] = S.favs[k + 1];
@@ -691,19 +930,21 @@ static void listTouch(const TouchDetail &t) {
     settingsSave(); drawList();
     return;
   }
-  if (id >= B_LIST_ROW0 && id < B_LIST_ROW0 + 16) {
-    int i = id - B_LIST_ROW0;
-    if (listTab == 0) {
+  if (id >= B_LIST_ROW0 && id < B_LIST_ROW0 + LIST_ROWS) {
+    int i = listPage * LIST_ROWS + (id - B_LIST_ROW0);
+    if (listTab == TAB_FAV) {
+      if (i >= S.favCount) return;
       FavHost f = S.favs[i];
       favAdd(f.name, f.host, f.port);
       connectTo(f.name.c_str(), f.host.c_str(), f.port);
     } else {
-      const KiwiHost &h = REGIONS[listTab - 1].hosts[i];
-      connectTo(h.name, h.host, h.port);
+      if (i >= tabCount) return;
+      const PubRx &r = pub[tabIdx[i]];
+      favAdd(r.name, r.host, r.port);   // chi si usa finisce nei preferiti
+      connectTo(r.name, r.host, r.port);
     }
   }
 }
-
 
 // ----------------------------------------------------------------------------
 //  Schermata WIFI: ricerca automatica, tocco sulla rete, password, salvataggio
@@ -764,7 +1005,7 @@ static void drawWifi() {
   D.fillRect(0, 0, SW, TOP_H, Col::PANEL);
   textAt(T("Configurazione WiFi", "WiFi setup"), 20, TOP_H / 2, &fonts::FreeSansBold18pt7b, Col::ACCENT2, Col::PANEL, textdatum_t::middle_left);
   button(B_WIFI_SCAN, SW - 400, 8, 200, TOP_H - 16, T("Cerca reti", "Scan"), scanning);
-  button(B_WIFI_BACK, SW - 190, 8, 170, TOP_H - 16, T("Fatto", "Done"), true, &fonts::FreeSansBold12pt7b, Col::OK);
+  button(B_WIFI_BACK, SW - 190, 8, 170, TOP_H - 16, T("< Indietro", "< Back"), true, &fonts::FreeSansBold12pt7b, Col::OK);
 
   // stato connessione
   char st[96];
@@ -878,6 +1119,35 @@ static void wifiTouch(const TouchDetail &t) {
 // ----------------------------------------------------------------------------
 //  setup / loop
 // ----------------------------------------------------------------------------
+// --- lettura del touch in un task separato (v0.3) ---------------------------
+// Prima M5.update() girava nel ciclo principale: mentre il ciclo era occupato
+// (ricerca reti WiFi tramite il modulo C6, disegno dello schermo) un tocco
+// breve poteva cominciare e finire tra due letture e andava perso - per
+// questo dalla pagina WiFi "non si usciva". Qui un task dedicato legge il
+// touch ogni 10 ms e mette in coda gli eventi; il ciclo principale li
+// consuma tutti, uno per uno. Stessa soluzione gia' usata nella OLR Suite Tab5.
+static QueueHandle_t touchQ = nullptr;
+
+static void touchTask(void *) {
+  int16_t lx = -1, ly = -1;
+  uint32_t lastMove = 0;
+  for (;;) {
+    M5.update();
+    auto d = M5.Touch.getDetail();
+    TouchDetail e;
+    if (d.wasPressed()) {
+      e = { 1, (int16_t)d.x, (int16_t)d.y }; xQueueSend(touchQ, &e, 0);
+      lx = d.x; ly = d.y;
+    } else if (d.wasReleased()) {
+      e = { 3, (int16_t)d.x, (int16_t)d.y }; xQueueSend(touchQ, &e, 0);
+    } else if (d.isPressed() && (d.x != lx || d.y != ly) && millis() - lastMove > 30) {
+      e = { 2, (int16_t)d.x, (int16_t)d.y }; xQueueSend(touchQ, &e, 0);
+      lx = d.x; ly = d.y; lastMove = millis();
+    }
+    vTaskDelay(pdMS_TO_TICKS(10));
+  }
+}
+
 void setup() {
   auto cfg = M5.config();
   M5.begin(cfg);
@@ -889,11 +1159,15 @@ void setup() {
   applyRotation();
   drawSplash();
   if (!S.sdOk) splashStatus(T("SD non trovata: impostazioni di default", "No SD card: default settings"), Col::ERR);
+  pubLoadCache();   // elenco ricevitori dell'ultima volta (se c'e')
   delay(600);
 
   freqSpr.setColorDepth(16);
   freqSpr.setPsram(true);
   freqSprOk = freqSpr.createSprite(FQ_W, FQ_H) != nullptr;
+  specSpr.setColorDepth(16);
+  specSpr.setPsram(true);
+  specSprOk = specSpr.createSprite(SP_W, SP_H) != nullptr;
 
   M5.Speaker.begin();
   M5.Speaker.setVolume(S.volume);
@@ -908,7 +1182,12 @@ void setup() {
     splashStatus(ok ? T("WiFi connesso", "WiFi connected") : T("WiFi non connesso", "WiFi not connected"), ok ? 0x2E8B57 : Col::ERR);
     delay(ok ? 500 : 2000);
   }
-  listTab = S.favCount > 0 ? 0 : 1;
+
+  touchQ = xQueueCreate(32, sizeof(TouchDetail));
+  xTaskCreatePinnedToCore(touchTask, "touch", 4096, nullptr, 2, nullptr, 1);
+
+  listTab = TAB_FAV;
+  updateMyPos();
   if (!ok) {   // nessuna rete nota o nessuna raggiungibile: si va a configurare il WiFi
     openWifi();
     if (!wifiHasAny()) { strlcpy(wifiMsg, T("Scegli la tua rete WiFi dall'elenco", "Choose your WiFi network from the list"), sizeof(wifiMsg)); wifiMsgCol = Col::ACCENT; }
@@ -918,43 +1197,49 @@ void setup() {
   drawList();
 }
 
-void loop() {
-  M5.update();
-  auto t = M5.Touch.getDetail();
-
+static void dispatchTouch(const TouchDetail &t) {
   switch (screen) {
-    case SCR_LIST:
-      listTouch(t);
-      break;
-    case SCR_WIFI:
-      wifiPollScan();
-      wifiTouch(t);
-      break;
-    case SCR_KEYPAD:
-      if (t.wasPressed()) keypadTouch(btnHit(t.x, t.y));
-      break;
-    case SCR_RX: {
-      rxTouch(t);
-      if (screen != SCR_RX) break;
-      static uint32_t lastSm = 0, lastSt = 0, lastCwHdr = 0;
-      uint32_t now = millis();
-      if (now - lastSm > 120) { lastSm = now; drawSmeter(false); }
-      if (now - lastSt > 1000) { lastSt = now; drawStatusLine(); }
-      if (mode == M_CW && S.cwDecoder && now - lastCwHdr > 250) { lastCwHdr = now; drawCwHeader(); }
-      char buf[64];
-      int n = kiwiCwRead(buf, sizeof(buf));
-      if (n > 0) cwAppend(buf, n);
-      break;
-    }
+    case SCR_LIST:   listTouch(t); break;
+    case SCR_WIFI:   wifiTouch(t); break;
+    case SCR_KEYPAD: if (t.wasPressed()) keypadTouch(btnHit(t.x, t.y)); break;
+    case SCR_RX:     rxTouch(t); break;
     default: break;
+  }
+}
+
+void loop() {
+  // tutti gli eventi di tocco arrivati dall'ultimo giro
+  TouchDetail t;
+  int guard = 0;
+  while (touchQ && guard++ < 32 && xQueueReceive(touchQ, &t, 0) == pdTRUE) dispatchTouch(t);
+
+  uint32_t now = millis();
+  if (screen == SCR_WIFI) {
+    static uint32_t lastPoll = 0;
+    if (now - lastPoll > 250) { lastPoll = now; wifiPollScan(); }
+  }
+  if (screen == SCR_RX) {
+    static uint32_t lastSm = 0, lastSt = 0, lastCwHdr = 0, lastSpec = 0;
+    if (now - lastSm > 120) { lastSm = now; drawSmeter(false); }
+    if (now - lastSt > 1000) { lastSt = now; drawStatusLine(); }
+    if (mode == M_CW && S.cwDecoder && now - lastCwHdr > 250) { lastCwHdr = now; drawCwHeader(); }
+    if (now - lastSpec > 120 && (specForce || kiwiWfSeq != specSeqDrawn)) {
+      lastSpec = now;
+      drawSpectrum(specForce);
+      specForce = false;
+    }
+    char buf[64];
+    int n = kiwiCwRead(buf, sizeof(buf));
+    if (n > 0) cwAppend(buf, n);
   }
 
   // salvataggio impostazioni ritardato (memorie di banda, volume, filtri...)
   if (settingsDirty && millis() - settingsDirtyAt > 5000) { settingsDirty = false; settingsSave(); }
 
-  // WiFi caduto: un tentativo ogni 15 s (il task Kiwi riprova da solo dopo)
+  // WiFi caduto: un tentativo ogni 15 s (il task Kiwi riprova da solo dopo);
+  // non durante la pagina WiFi, dove si sta scegliendo la rete a mano
   static uint32_t lastWifiTry = 0;
-  if (WiFi.status() != WL_CONNECTED && wifiHasAny() && millis() - lastWifiTry > 15000) {
+  if (screen != SCR_WIFI && WiFi.status() != WL_CONNECTED && wifiHasAny() && millis() - lastWifiTry > 15000) {
     lastWifiTry = millis();
     WiFi.reconnect();
   }

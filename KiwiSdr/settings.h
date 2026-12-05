@@ -33,6 +33,8 @@ struct AppSettings {
   bool cwDecoder = true;     // decoder CW attivo in modo CW
   int8_t lang = -1;          // -1 = come la Suite, 0 = italiano, 1 = inglese
   bool suiteEn = false;      // lingua letta da /suite_config.txt
+  String locator;            // locatore QTH (chiave LOC, come nella Suite)
+  String suiteLocator;       // locatore letto dalla Suite
   uint8_t band = 3;          // 40 m
   float bandFreq[N_BANDS];
   uint8_t bandMode[N_BANDS];
@@ -74,6 +76,7 @@ static void parseLines(File &f, void (*kv)(const String &, const String &)) {
 
 static void suiteKV(const String &k, const String &v) {
   if (k == "LANG") { String u = v; u.toUpperCase(); S.suiteEn = (u == "EN"); }
+  if (k == "LOC") S.suiteLocator = v;
   for (int i = 0; i < MAX_WIFI; i++) {
     if (k == String("WIFI") + (i + 1) + "_SSID") S.wifi[i].ssid = v;
     else if (k == String("WIFI") + (i + 1) + "_PASS") S.wifi[i].pass = v;
@@ -86,6 +89,7 @@ static void appKV(const String &k, const String &v) {
     if (k == String("WIFI") + (i + 1) + "_PASS") { S.own[i].pass = v; return; }
   }
   if (k == "LANG") { String u = v; u.toUpperCase(); S.lang = (u == "EN") ? 1 : 0; }
+  else if (k == "LOC") S.locator = v;
   else if (k == "VOL") S.volume = (uint8_t)constrain(v.toInt(), 0, 255);
   else if (k == "ROT") S.rotation = (v.toInt() == 3) ? 3 : 1;
   else if (k == "STEP") S.stepIdx = (uint8_t)constrain(v.toInt(), 0, N_STEPS - 1);
@@ -130,6 +134,11 @@ inline void settingsLoad() {
   File g = SD.open(APP_CFG_PATH, FILE_READ);
   if (g) { parseLines(g, appKV); g.close(); Serial.println("[cfg] impostazioni KiwiSdr lette"); }
   langEn() = (S.lang >= 0) ? (S.lang == 1) : S.suiteEn;
+  if (!S.locator.length()) S.locator = S.suiteLocator;
+  // primo avvio: il ricevitore confermato sul campo come primo preferito
+  if (S.favCount == 0 && !SD.exists(APP_CFG_PATH)) {
+    S.favs[0].name = "82.85.225.234 (IT)"; S.favs[0].host = "82.85.225.234"; S.favs[0].port = 8073; S.favCount = 1;
+  }
 }
 
 inline bool settingsSave() {
@@ -140,6 +149,7 @@ inline bool settingsSave() {
   if (!f) return false;
   f.printf("# KiwiSdr Tab5 %s - impostazioni\n", APP_VERSION);
   if (S.lang >= 0) f.printf("LANG=%s\n", S.lang == 1 ? "EN" : "IT");
+  if (S.locator.length()) f.printf("LOC=%s\n", S.locator.c_str());
   f.printf("VOL=%u\nROT=%u\nSTEP=%u\nAUTO=%d\nCWDEC=%d\nBAND=%u\n",
            S.volume, S.rotation, S.stepIdx, S.autoMode ? 1 : 0, S.cwDecoder ? 1 : 0, S.band);
   f.printf("BWSSB=%u\nBWCW=%u\nBWAM=%u\n", S.bwSsb, S.bwCw, S.bwAm);

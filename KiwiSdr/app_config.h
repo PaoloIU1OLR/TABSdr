@@ -7,13 +7,21 @@
 #include <Arduino.h>
 #include <M5Unified.h>
 
-// Tipo del tocco di M5Unified. Deve stare in un header: Arduino IDE mette i
-// prototipi delle funzioni del .ino in cima al file, prima di qualunque
-// "using" scritto nel .ino stesso (errore "TouchDetail does not name a type").
-using TouchDetail = m5::Touch_Class::touch_detail_t;
+// Evento di tocco. Deve stare in un header: Arduino IDE mette i prototipi
+// delle funzioni del .ino in cima al file, prima dei tipi definiti nel .ino.
+// v0.3: il touch si legge in un task separato (vedi KiwiSdr.ino) e arriva al
+// ciclo principale come eventi: cosi' un tocco breve non si perde mentre il
+// ciclo e' occupato (WiFi, disegno). Stessa idea della OLR Suite Tab5.
+struct TouchDetail {
+  uint8_t type;   // 1 = appoggio, 2 = trascinamento, 3 = rilascio
+  int16_t x, y;
+  bool wasPressed() const { return type == 1; }
+  bool isPressed() const { return type == 2; }
+  bool wasReleased() const { return type == 3; }
+};
 
 #define APP_NAME    "KiwiSdr"
-#define APP_VERSION "0.2"
+#define APP_VERSION "0.3"
 
 // --- Lingua (italiano / inglese) --------------------------------------------
 // T("italiano", "English"): sceglie a runtime. La lingua parte da quella
@@ -84,28 +92,6 @@ static const int TUNE_STEPS[] = { 10, 100, 500, 1000, 5000 };
 #define N_STEPS (int)(sizeof(TUNE_STEPS) / sizeof(TUNE_STEPS[0]))
 
 // --- Ricevitori ---------------------------------------------------------------
-struct KiwiHost { const char *name; const char *host; uint16_t port; };
-
-// Elenchi curati a mano, come in ADV SDR. Solo il primo e' confermato sul
-// campo; gli altri arrivano da un vecchio elenco pubblico. Si aggiungono
-// facilmente qui, oppure da "Manuale" sul Tab5 (finiscono nei Preferiti).
-static const KiwiHost HOSTS_ITALIA[] = {
-  { "82.85.x (confermato)", "82.85.225.234", 8073 },
-};
-static const KiwiHost HOSTS_EUROPA[] = {
-  { "82.85.x (confermato)", "82.85.225.234", 8073 },
-};
-static const KiwiHost HOSTS_AMERICA[] = {
-  { "w1eqx CT/MA (non verificato)", "sdr.w1eqx.com",     8073 },
-  { "k3fef PA (non verificato)",    "kiwisdr.k3fef.com", 8073 },
-};
-
-struct Region { const char *labelIt; const char *labelEn; const KiwiHost *hosts; int count; };
-static const Region REGIONS[] = {
-  { "Italia",  "Italy",   HOSTS_ITALIA,  (int)(sizeof(HOSTS_ITALIA)  / sizeof(KiwiHost)) },
-  { "Europa",  "Europe",  HOSTS_EUROPA,  (int)(sizeof(HOSTS_EUROPA)  / sizeof(KiwiHost)) },
-  { "America", "America", HOSTS_AMERICA, (int)(sizeof(HOSTS_AMERICA) / sizeof(KiwiHost)) },
-};
-#define N_REGIONS (int)(sizeof(REGIONS) / sizeof(REGIONS[0]))
-
+// L'elenco arriva da kiwisdr.com/public (vedi kiwi_list.h). Al primo avvio il
+// ricevitore confermato sul campo viene messo nei Preferiti (settings.h).
 #define MAX_FAVS 8   // preferiti (ricevitori inseriti a mano), salvati su SD
