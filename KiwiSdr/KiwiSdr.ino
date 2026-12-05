@@ -28,7 +28,7 @@
 // ----------------------------------------------------------------------------
 //  Stato interfaccia
 // ----------------------------------------------------------------------------
-enum Screen : uint8_t { SCR_SPLASH, SCR_LIST, SCR_RX, SCR_KEYPAD };
+enum Screen : uint8_t { SCR_SPLASH, SCR_LIST, SCR_RX, SCR_KEYPAD, SCR_WIFI };
 static Screen screen = SCR_SPLASH;
 static Screen keypadReturn = SCR_LIST;
 
@@ -73,6 +73,9 @@ enum {
   B_LIST_TAB0 = 300,       // 300.. tab elenco
   B_LIST_ROW0 = 400,       // 400.. righe elenco
   B_LIST_LAST = 500, B_LIST_MANUAL, B_LIST_DEL0 = 600,
+  B_WIFI = 650, B_WIFI_SCAN, B_WIFI_BACK, B_WIFI_UP, B_WIFI_DN,
+  B_WIFI_NET0 = 660,       // 660..669 reti trovate
+  B_WIFI_FORGET0 = 680,    // 680..683 reti salvate da togliere
   B_KEY0 = 700,            // tastiera
 };
 
@@ -124,26 +127,30 @@ static void drawSplash() {
   textAt("v" APP_VERSION, SW - 20, SH - 16, &fonts::FreeSans9pt7b, 0x7E8A93, 0xF6F5F0, textdatum_t::bottom_right);
 }
 
+// Prova le reti note e visibili, dalla piu' forte. Note = quelle salvate da
+// KiwiSdr (pagina WiFi) + quelle della OLR Suite, senza doppioni.
 static bool wifiConnectBest() {
   if (!wifiHasAny()) return false;
   WiFi.mode(WIFI_STA);
   int n = WiFi.scanNetworks();
-  // candidati noti e visibili, in ordine di segnale (stesso criterio della Suite)
-  int order[MAX_WIFI]; int32_t rs[MAX_WIFI]; int cc = 0;
-  for (int s = 0; s < MAX_WIFI; s++) {
-    if (!S.wifi[s].ssid.length()) continue;
+  String ss[2 * MAX_WIFI], pw[2 * MAX_WIFI]; int32_t rs[2 * MAX_WIFI]; int cc = 0;
+  for (int src = 0; src < 2; src++) for (int s2 = 0; s2 < MAX_WIFI; s2++) {
+    const WifiCred &w = src == 0 ? S.own[s2] : S.wifi[s2];
+    if (!w.ssid.length()) continue;
+    bool dup = false;
+    for (int k = 0; k < cc; k++) if (ss[k] == w.ssid) dup = true;
+    if (dup) continue;
     int32_t best = -999; bool seen = false;
-    for (int i = 0; i < n; i++) if (WiFi.SSID(i) == S.wifi[s].ssid && WiFi.RSSI(i) > best) { best = WiFi.RSSI(i); seen = true; }
-    if (seen) { order[cc] = s; rs[cc] = best; cc++; }
+    for (int i = 0; i < n; i++) if (WiFi.SSID(i) == w.ssid && WiFi.RSSI(i) > best) { best = WiFi.RSSI(i); seen = true; }
+    if (seen) { ss[cc] = w.ssid; pw[cc] = w.pass; rs[cc] = best; cc++; }
   }
   WiFi.scanDelete();
   for (int i = 0; i < cc - 1; i++) for (int j = 0; j < cc - 1 - i; j++)
-    if (rs[j] < rs[j + 1]) { std::swap(rs[j], rs[j + 1]); std::swap(order[j], order[j + 1]); }
+    if (rs[j] < rs[j + 1]) { std::swap(rs[j], rs[j + 1]); std::swap(ss[j], ss[j + 1]); std::swap(pw[j], pw[j + 1]); }
   for (int k = 0; k < cc; k++) {
-    const WifiCred &w = S.wifi[order[k]];
-    char m[80]; snprintf(m, sizeof(m), "WiFi: %s ...", w.ssid.c_str());
+    char m[80]; snprintf(m, sizeof(m), "WiFi: %s ...", ss[k].c_str());
     splashStatus(m);
-    WiFi.begin(w.ssid.c_str(), w.pass.c_str());
+    WiFi.begin(ss[k].c_str(), pw[k].c_str());
     uint32_t t0 = millis();
     while (WiFi.status() != WL_CONNECTED && millis() - t0 < 8000) delay(100);
     if (WiFi.status() == WL_CONNECTED) return true;
@@ -160,6 +167,9 @@ static char kpTitle[64] = "";
 static void (*kpDone)(const char *) = nullptr;
 
 static const char *KP_ROWS_FULL[] = { "1234567890", "qwertyuiop", "asdfghjkl.", "zxcvbnm:-_" };
+static const char *KP_ROWS_SHIFT[] = { "1234567890", "QWERTYUIOP", "ASDFGHJKL.", "ZXCVBNM:-_" };
+static const char *KP_ROWS_SYM[]  = { "!@#$%^&*()", "-_=+[]{};:", "'\"\\|,.<>/?", "~`" };
+static uint8_t kpLayer = 0;   // 0 minuscole, 1 maiuscole, 2 simboli
 static const char *KP_ROWS_NUM[]  = { "789", "456", "123", ".0" };
 
 static void drawKeypadText() {
@@ -190,8 +200,9 @@ static void drawKeypad() {
     button(B_KEY0 + 13,  xr, top + 2 * (kh + gap),  260, kh * 2 + gap, "OK  (kHz)", true, &fonts::FreeSansBold18pt7b);
   } else {
     int kw = 112, kh = 88, gap = 8;
+    const char **rows = kpLayer == 1 ? KP_ROWS_SHIFT : (kpLayer == 2 ? KP_ROWS_SYM : KP_ROWS_FULL);
     for (int r = 0; r < 4; r++) {
-      const char *row = KP_ROWS_FULL[r];
+      const char *row = rows[r];
       int n = strlen(row);
       int x0 = (SW - (n * kw + (n - 1) * gap)) / 2;
       for (int c = 0; c < n; c++) {
@@ -199,15 +210,19 @@ static void drawKeypad() {
         button(B_KEY0 + row[c], x0 + c * (kw + gap), top + r * (kh + gap), kw, kh, l, false, &fonts::FreeSansBold18pt7b);
       }
     }
-    int y = top + 4 * (kh + gap) + 6;
-    button(B_KEY0 + 8,  80,  y, 300, 80, T("Cancella", "Delete"));
-    button(B_KEY0 + 27, 400, y, 300, 80, T("Annulla", "Cancel"));
-    button(B_KEY0 + 13, 720, y, 480, 80, "OK", true, &fonts::FreeSansBold18pt7b);
+    int y = top + 4 * (kh + gap) + 6, x = 20, h = 80;
+    button(B_KEY0 + 1,  x, y, 170, h, "Maiusc", kpLayer == 1);  x += 180;
+    button(B_KEY0 + 2,  x, y, 170, h, "?123", kpLayer == 2);    x += 180;
+    button(B_KEY0 + 32, x, y, 280, h, T("Spazio", "Space"));    x += 290;
+    button(B_KEY0 + 8,  x, y, 190, h, T("Cancella", "Delete")); x += 200;
+    button(B_KEY0 + 27, x, y, 190, h, T("Annulla", "Cancel"));  x += 200;
+    button(B_KEY0 + 13, x, y, SW - 20 - x, h, "OK", true, &fonts::FreeSansBold18pt7b);
   }
 }
 
 static void openKeypad(bool numeric, const char *title, const char *initial, void (*done)(const char *)) {
   kpNumeric = numeric;
+  kpLayer = 0;
   strlcpy(kpTitle, title, sizeof(kpTitle));
   strlcpy(kpBuf, initial, sizeof(kpBuf));
   kpDone = done;
@@ -218,13 +233,22 @@ static void openKeypad(bool numeric, const char *title, const char *initial, voi
 
 static void drawList();
 static void drawRx();
+static void drawWifi();
+static void openWifi();
+static void redrawScreen() {
+  if (screen == SCR_RX) drawRx();
+  else if (screen == SCR_WIFI) drawWifi();
+  else drawList();
+}
 
 static void keypadTouch(int id) {
   if (id < B_KEY0) return;
   int k = id - B_KEY0;
   size_t n = strlen(kpBuf);
   if (k == 8) { if (n) kpBuf[n - 1] = 0; }
-  else if (k == 27) { screen = keypadReturn; if (screen == SCR_RX) drawRx(); else drawList(); return; }
+  else if (k == 27) { screen = keypadReturn; redrawScreen(); return; }
+  else if (k == 1) { kpLayer = (kpLayer == 1) ? 0 : 1; drawKeypad(); return; }
+  else if (k == 2) { kpLayer = (kpLayer == 2) ? 0 : 2; drawKeypad(); return; }
   else if (k == 13) { screen = keypadReturn; if (kpDone) kpDone(kpBuf); return; }
   else if (n < sizeof(kpBuf) - 1) { kpBuf[n] = (char)k; kpBuf[n + 1] = 0; }
   drawKeypadText();
@@ -518,8 +542,6 @@ static bool dragging = false;
 static int dragStartX = 0, dragLastSteps = 0, dragMaxMove = 0;
 static const int DRAG_PX_PER_STEP = 22;
 
-using TouchDetail = decltype(M5.Touch.getDetail());
-
 static void rxTouch(const TouchDetail &t) {
   if (t.wasPressed()) {
     int id = btnHit(t.x, t.y);
@@ -615,6 +637,7 @@ static void drawList() {
   if (WiFi.status() == WL_CONNECTED) snprintf(w, sizeof(w), "WiFi %s  %d dBm", WiFi.SSID().c_str(), (int)WiFi.RSSI());
   else snprintf(w, sizeof(w), "%s", T("WiFi non connesso", "WiFi not connected"));
   button(B_LANG, 330, 8, 110, TOP_H - 16, langEn() ? "EN" : "IT", true);
+  button(B_WIFI, 450, 8, 140, TOP_H - 16, "WiFi", false, &fonts::FreeSansBold12pt7b, Col::ACCENT);
   textAt(w, SW - 20, TOP_H / 2, &fonts::FreeSans12pt7b, WiFi.status() == WL_CONNECTED ? Col::OK : Col::ERR, Col::PANEL, textdatum_t::middle_right);
 
   // colonna sinistra: ultimo usato + schede
@@ -656,6 +679,7 @@ static void listTouch(const TouchDetail &t) {
   if (!t.wasPressed()) return;
   int id = btnHit(t.x, t.y);
   if (id < 0) return;
+  if (id == B_WIFI) { openWifi(); return; }
   if (id == B_LANG) { langEn() = !langEn(); S.lang = langEn() ? 1 : 0; settingsSave(); drawList(); return; }
   if (id == B_LIST_LAST) { connectTo(S.lastName.c_str(), S.lastHost.c_str(), S.lastPort); return; }
   if (id == B_LIST_MANUAL) { openKeypad(false, T("Indirizzo ricevitore (host:porta)", "Receiver address (host:port)"), "", manualEntered); return; }
@@ -677,6 +701,177 @@ static void listTouch(const TouchDetail &t) {
       const KiwiHost &h = REGIONS[listTab - 1].hosts[i];
       connectTo(h.name, h.host, h.port);
     }
+  }
+}
+
+
+// ----------------------------------------------------------------------------
+//  Schermata WIFI: ricerca automatica, tocco sulla rete, password, salvataggio
+// ----------------------------------------------------------------------------
+#define MAX_SCAN 30
+struct ScanNet { String ssid; int32_t rssi; bool open; };
+static ScanNet scanNets[MAX_SCAN];
+static int scanCount = 0;
+static bool scanning = false;
+static int scanPage = 0;
+static const int WIFI_ROWS = 6;
+static String wifiPendingSsid;
+static char wifiMsg[96] = "";
+static uint32_t wifiMsgCol = 0x7E8A93;
+
+static void wifiStartScan() {
+  WiFi.mode(WIFI_STA);
+  WiFi.scanDelete();
+  WiFi.scanNetworks(true);   // asincrona: l'interfaccia resta viva
+  scanning = true;
+  scanCount = 0; scanPage = 0;
+}
+
+static void wifiPollScan() {
+  if (!scanning) return;
+  int n = WiFi.scanComplete();
+  if (n == WIFI_SCAN_RUNNING) return;
+  scanning = false;
+  scanCount = 0;
+  for (int i = 0; i < n && scanCount < MAX_SCAN; i++) {
+    String id = WiFi.SSID(i);
+    if (!id.length()) continue;   // reti nascoste
+    bool dup = false;
+    for (int k = 0; k < scanCount; k++) if (scanNets[k].ssid == id) { dup = true; if (WiFi.RSSI(i) > scanNets[k].rssi) scanNets[k].rssi = WiFi.RSSI(i); }
+    if (dup) continue;
+    scanNets[scanCount].ssid = id;
+    scanNets[scanCount].rssi = WiFi.RSSI(i);
+    scanNets[scanCount].open = WiFi.encryptionType(i) == WIFI_AUTH_OPEN;
+    scanCount++;
+  }
+  WiFi.scanDelete();
+  for (int i = 0; i < scanCount - 1; i++) for (int j = 0; j < scanCount - 1 - i; j++)
+    if (scanNets[j].rssi < scanNets[j + 1].rssi) std::swap(scanNets[j], scanNets[j + 1]);
+  if (screen == SCR_WIFI) drawWifi();
+}
+
+static void openWifi() {
+  screen = SCR_WIFI;
+  wifiMsg[0] = 0;
+  wifiStartScan();
+  drawWifi();
+}
+
+static void drawWifi() {
+  applyRotation();
+  D.fillScreen(Col::BG);
+  btnReset();
+  D.fillRect(0, 0, SW, TOP_H, Col::PANEL);
+  textAt(T("Configurazione WiFi", "WiFi setup"), 20, TOP_H / 2, &fonts::FreeSansBold18pt7b, Col::ACCENT2, Col::PANEL, textdatum_t::middle_left);
+  button(B_WIFI_SCAN, SW - 400, 8, 200, TOP_H - 16, T("Cerca reti", "Scan"), scanning);
+  button(B_WIFI_BACK, SW - 190, 8, 170, TOP_H - 16, T("Fatto", "Done"), true, &fonts::FreeSansBold12pt7b, Col::OK);
+
+  // stato connessione
+  char st[96];
+  if (WiFi.status() == WL_CONNECTED) snprintf(st, sizeof(st), T("Connesso a %s  (%d dBm)", "Connected to %s  (%d dBm)"), WiFi.SSID().c_str(), (int)WiFi.RSSI());
+  else snprintf(st, sizeof(st), "%s", T("Non connesso", "Not connected"));
+  textAt(st, 20, TOP_H + 26, &fonts::FreeSans12pt7b, WiFi.status() == WL_CONNECTED ? Col::OK : Col::WARN, Col::BG, textdatum_t::middle_left);
+  if (wifiMsg[0]) textAt(wifiMsg, 20, TOP_H + 60, &fonts::FreeSans12pt7b, wifiMsgCol, Col::BG, textdatum_t::middle_left);
+
+  // colonna sinistra: reti salvate da KiwiSdr
+  int y = TOP_H + 100;
+  textAt(T("Reti salvate", "Saved networks"), 20, y, &fonts::FreeSansBold12pt7b, Col::DIM, Col::BG);
+  y += 36;
+  int saved = 0;
+  for (int i = 0; i < MAX_WIFI; i++) {
+    if (!S.own[i].ssid.length()) continue;
+    D.fillRoundRect(20, y, 300, 70, 10, Col::PANEL2);
+    D.drawRoundRect(20, y, 300, 70, 10, Col::BORDER);
+    textAt(S.own[i].ssid.c_str(), 36, y + 35, &fonts::FreeSansBold12pt7b, Col::TEXT, Col::PANEL2, textdatum_t::middle_left);
+    button(B_WIFI_FORGET0 + i, 330, y, 110, 70, T("Togli", "Forget"), false, &fonts::FreeSansBold12pt7b, Col::ERR);
+    y += 80; saved++;
+  }
+  if (!saved) textAt(T("nessuna", "none"), 20, y + 10, &fonts::FreeSans12pt7b, Col::DIM, Col::BG);
+  bool suiteAny = false;
+  for (int i = 0; i < MAX_WIFI; i++) if (S.wifi[i].ssid.length()) suiteAny = true;
+  if (suiteAny) textAt(T("+ reti della OLR Suite (SD)", "+ OLR Suite networks (SD)"), 20, SH - 40, &fonts::FreeSans9pt7b, Col::DIM, Col::BG);
+
+  // colonna destra: reti trovate
+  int x = 470, w = SW - x - 20, rh = 76;
+  y = TOP_H + 100;
+  textAt(T("Reti trovate: tocca per collegarti", "Networks found: tap to connect"), x, y, &fonts::FreeSansBold12pt7b, Col::DIM, Col::BG);
+  y += 36;
+  if (scanning) { textAt(T("Ricerca in corso...", "Scanning..."), x, y + 20, &fonts::FreeSans12pt7b, Col::WARN, Col::BG); return; }
+  if (!scanCount) { textAt(T("Nessuna rete trovata", "No networks found"), x, y + 20, &fonts::FreeSans12pt7b, Col::DIM, Col::BG); return; }
+  int first = scanPage * WIFI_ROWS;
+  for (int i = first; i < scanCount && i < first + WIFI_ROWS; i++) {
+    int yy = y + (i - first) * (rh + 8);
+    bool known = wifiKnown(scanNets[i].ssid);
+    bool cur = WiFi.status() == WL_CONNECTED && WiFi.SSID() == scanNets[i].ssid;
+    uint32_t bg = cur ? Col::ACCENT_D : Col::PANEL2;
+    D.fillRoundRect(x, yy, w - 130, rh, 10, bg);
+    D.drawRoundRect(x, yy, w - 130, rh, 10, cur ? Col::ACCENT : Col::BORDER);
+    textAt(scanNets[i].ssid.c_str(), x + 20, yy + rh / 2, &fonts::FreeSansBold12pt7b, Col::TEXT, bg, textdatum_t::middle_left);
+    char inf[48];
+    snprintf(inf, sizeof(inf), "%s%s  %d dBm", scanNets[i].open ? T("aperta", "open") : T("protetta", "secured"),
+             known ? T("  salvata", "  saved") : "", (int)scanNets[i].rssi);
+    textAt(inf, x + w - 150, yy + rh / 2, &fonts::FreeSans9pt7b, known ? Col::OK : Col::DIM, bg, textdatum_t::middle_right);
+    btnAdd(x, yy, w - 130, rh, B_WIFI_NET0 + (i - first));
+  }
+  if (scanCount > WIFI_ROWS) {
+    int bx = SW - 130;
+    button(B_WIFI_UP, bx, y, 110, 120, "^", scanPage > 0, &fonts::FreeSansBold24pt7b);
+    button(B_WIFI_DN, bx, y + 140, 110, 120, "v", (scanPage + 1) * WIFI_ROWS < scanCount, &fonts::FreeSansBold24pt7b);
+    char pg[16]; snprintf(pg, sizeof(pg), "%d/%d", scanPage + 1, (scanCount + WIFI_ROWS - 1) / WIFI_ROWS);
+    textAt(pg, bx + 55, y + 290, &fonts::FreeSans12pt7b, Col::DIM, Col::BG, textdatum_t::middle_center);
+  }
+}
+
+// Prova a collegarsi; se ci riesce salva la rete nel file di KiwiSdr
+static void wifiTryConnect(const String &ssid, const String &pass) {
+  char m[96]; snprintf(m, sizeof(m), T("Connessione a %s ...", "Connecting to %s ..."), ssid.c_str());
+  strlcpy(wifiMsg, m, sizeof(wifiMsg)); wifiMsgCol = Col::WARN;
+  screen = SCR_WIFI;
+  drawWifi();
+  WiFi.disconnect();
+  delay(200);
+  WiFi.begin(ssid.c_str(), pass.c_str());
+  uint32_t t0 = millis();
+  while (WiFi.status() != WL_CONNECTED && millis() - t0 < 12000) delay(100);
+  if (WiFi.status() == WL_CONNECTED) {
+    wifiSaveOwn(ssid, pass);
+    bool ok = settingsSave();
+    snprintf(m, sizeof(m), ok ? T("Collegato e salvato: %s", "Connected and saved: %s")
+                              : T("Collegato a %s (SD assente: non salvata)", "Connected to %s (no SD: not saved)"), ssid.c_str());
+    wifiMsgCol = ok ? Col::OK : Col::WARN;
+  } else {
+    snprintf(m, sizeof(m), T("Non riesco a collegarmi a %s: password errata?", "Cannot connect to %s: wrong password?"), ssid.c_str());
+    wifiMsgCol = Col::ERR;
+  }
+  strlcpy(wifiMsg, m, sizeof(wifiMsg));
+  drawWifi();
+}
+
+static void wifiPasswordEntered(const char *pw) {
+  wifiTryConnect(wifiPendingSsid, String(pw));
+}
+
+static void wifiTouch(const TouchDetail &t) {
+  if (!t.wasPressed()) return;
+  int id = btnHit(t.x, t.y);
+  if (id < 0) return;
+  if (id == B_WIFI_BACK) { screen = SCR_LIST; drawList(); return; }
+  if (id == B_WIFI_SCAN) { wifiMsg[0] = 0; wifiStartScan(); drawWifi(); return; }
+  if (id == B_WIFI_UP && scanPage > 0) { scanPage--; drawWifi(); return; }
+  if (id == B_WIFI_DN && (scanPage + 1) * WIFI_ROWS < scanCount) { scanPage++; drawWifi(); return; }
+  if (id >= B_WIFI_FORGET0 && id < B_WIFI_FORGET0 + MAX_WIFI) {
+    wifiForgetOwn(id - B_WIFI_FORGET0); settingsSave(); drawWifi(); return;
+  }
+  if (id >= B_WIFI_NET0 && id < B_WIFI_NET0 + WIFI_ROWS) {
+    int i = scanPage * WIFI_ROWS + (id - B_WIFI_NET0);
+    if (i >= scanCount) return;
+    const ScanNet &n = scanNets[i];
+    String known;
+    if (n.open) { wifiTryConnect(n.ssid, ""); return; }
+    wifiPendingSsid = n.ssid;
+    char title[80]; snprintf(title, sizeof(title), T("Password per %s", "Password for %s"), n.ssid.c_str());
+    wifiKnown(n.ssid, &known);
+    openKeypad(false, title, known.c_str(), wifiPasswordEntered);
   }
 }
 
@@ -706,14 +901,19 @@ void setup() {
 
   bool ok = false;
   if (!wifiHasAny()) {
-    splashStatus(T("Nessuna rete in /suite_config.txt", "No networks in /suite_config.txt"), Col::ERR);
-    delay(2500);
+    splashStatus(T("Nessuna rete WiFi salvata", "No saved WiFi network"), Col::WARN);
+    delay(1200);
   } else {
     ok = wifiConnectBest();
     splashStatus(ok ? T("WiFi connesso", "WiFi connected") : T("WiFi non connesso", "WiFi not connected"), ok ? 0x2E8B57 : Col::ERR);
     delay(ok ? 500 : 2000);
   }
   listTab = S.favCount > 0 ? 0 : 1;
+  if (!ok) {   // nessuna rete nota o nessuna raggiungibile: si va a configurare il WiFi
+    openWifi();
+    if (!wifiHasAny()) { strlcpy(wifiMsg, T("Scegli la tua rete WiFi dall'elenco", "Choose your WiFi network from the list"), sizeof(wifiMsg)); wifiMsgCol = Col::ACCENT; }
+    return;
+  }
   screen = SCR_LIST;
   drawList();
 }
@@ -725,6 +925,10 @@ void loop() {
   switch (screen) {
     case SCR_LIST:
       listTouch(t);
+      break;
+    case SCR_WIFI:
+      wifiPollScan();
+      wifiTouch(t);
       break;
     case SCR_KEYPAD:
       if (t.wasPressed()) keypadTouch(btnHit(t.x, t.y));

@@ -5,9 +5,15 @@
 
 #pragma once
 #include <Arduino.h>
+#include <M5Unified.h>
+
+// Tipo del tocco di M5Unified. Deve stare in un header: Arduino IDE mette i
+// prototipi delle funzioni del .ino in cima al file, prima di qualunque
+// "using" scritto nel .ino stesso (errore "TouchDetail does not name a type").
+using TouchDetail = m5::Touch_Class::touch_detail_t;
 
 #define APP_NAME    "KiwiSdr"
-#define APP_VERSION "0.1"
+#define APP_VERSION "0.2"
 
 // --- Lingua (italiano / inglese) --------------------------------------------
 // T("italiano", "English"): sceglie a runtime. La lingua parte da quella

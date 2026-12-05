@@ -3,7 +3,10 @@
 //  - Reti WiFi: lette (solo lettura) da /suite_config.txt, lo stesso file
 //    della OLR Suite Tab5/Cardputer (chiavi WIFIn_SSID / WIFIn_PASS), cosi'
 //    non si reinserisce nulla. KiwiSdr non scrive mai quel file.
-//  - Impostazioni proprie: /kiwisdr_tab5.txt (chiave=valore, una per riga).
+//  - Impostazioni proprie: /kiwisdr_tab5.txt (chiave=valore, una per riga),
+//    comprese le reti WiFi aggiunte dalla pagina WiFi di KiwiSdr, scritte con
+//    la STESSA sintassi della Suite (WIFIn_SSID / WIFIn_PASS) ma in questo
+//    file separato: chi installa solo KiwiSdr configura il WiFi da qui.
 
 #pragma once
 #include <SD.h>
@@ -19,7 +22,8 @@ struct WifiCred { String ssid, pass; };
 struct FavHost { String name, host; uint16_t port = 8073; };
 
 struct AppSettings {
-  WifiCred wifi[MAX_WIFI];
+  WifiCred wifi[MAX_WIFI];   // reti lette dalla OLR Suite (sola lettura)
+  WifiCred own[MAX_WIFI];    // reti salvate da KiwiSdr (pagina WiFi), la piu' recente per prima
   bool sdOk = false;
 
   uint8_t volume = 160;
@@ -77,6 +81,10 @@ static void suiteKV(const String &k, const String &v) {
 }
 
 static void appKV(const String &k, const String &v) {
+  for (int i = 0; i < MAX_WIFI; i++) {
+    if (k == String("WIFI") + (i + 1) + "_SSID") { S.own[i].ssid = v; return; }
+    if (k == String("WIFI") + (i + 1) + "_PASS") { S.own[i].pass = v; return; }
+  }
   if (k == "LANG") { String u = v; u.toUpperCase(); S.lang = (u == "EN") ? 1 : 0; }
   else if (k == "VOL") S.volume = (uint8_t)constrain(v.toInt(), 0, 255);
   else if (k == "ROT") S.rotation = (v.toInt() == 3) ? 3 : 1;
@@ -136,6 +144,10 @@ inline bool settingsSave() {
            S.volume, S.rotation, S.stepIdx, S.autoMode ? 1 : 0, S.cwDecoder ? 1 : 0, S.band);
   f.printf("BWSSB=%u\nBWCW=%u\nBWAM=%u\n", S.bwSsb, S.bwCw, S.bwAm);
   f.printf("LASTHOST=%s\nLASTPORT=%u\nLASTNAME=%s\n", S.lastHost.c_str(), S.lastPort, S.lastName.c_str());
+  for (int i = 0; i < MAX_WIFI; i++) {
+    f.printf("WIFI%d_SSID=%s\n", i + 1, S.own[i].ssid.c_str());
+    f.printf("WIFI%d_PASS=%s\n", i + 1, S.own[i].pass.c_str());
+  }
   for (int b = 0; b < N_BANDS; b++) f.printf("BF%d=%.2f\nBM%d=%u\n", b, S.bandFreq[b], b, S.bandMode[b]);
   for (int i = 0; i < S.favCount; i++)
     f.printf("FAV%d=%s|%s|%u\n", i, S.favs[i].name.c_str(), S.favs[i].host.c_str(), S.favs[i].port);
@@ -156,6 +168,29 @@ inline void favAdd(const String &name, const String &host, uint16_t port) {
 }
 
 inline bool wifiHasAny() {
-  for (int i = 0; i < MAX_WIFI; i++) if (S.wifi[i].ssid.length()) return true;
+  for (int i = 0; i < MAX_WIFI; i++) if (S.wifi[i].ssid.length() || S.own[i].ssid.length()) return true;
   return false;
+}
+
+// Password nota per una rete (prima quelle di KiwiSdr, poi quelle della Suite)
+inline bool wifiKnown(const String &ssid, String *pass = nullptr) {
+  for (int i = 0; i < MAX_WIFI; i++) if (S.own[i].ssid.length() && S.own[i].ssid == ssid) { if (pass) *pass = S.own[i].pass; return true; }
+  for (int i = 0; i < MAX_WIFI; i++) if (S.wifi[i].ssid.length() && S.wifi[i].ssid == ssid) { if (pass) *pass = S.wifi[i].pass; return true; }
+  return false;
+}
+
+// Salva una rete tra quelle di KiwiSdr: in cima all'elenco, togliendo un
+// eventuale doppione; se l'elenco e' pieno esce la meno recente.
+inline void wifiSaveOwn(const String &ssid, const String &pass) {
+  int found = -1;
+  for (int i = 0; i < MAX_WIFI; i++) if (S.own[i].ssid == ssid) { found = i; break; }
+  int last = (found >= 0) ? found : MAX_WIFI - 1;
+  for (int i = last; i > 0; i--) S.own[i] = S.own[i - 1];
+  S.own[0].ssid = ssid; S.own[0].pass = pass;
+}
+
+inline void wifiForgetOwn(int idx) {
+  if (idx < 0 || idx >= MAX_WIFI) return;
+  for (int i = idx; i < MAX_WIFI - 1; i++) S.own[i] = S.own[i + 1];
+  S.own[MAX_WIFI - 1] = WifiCred();
 }

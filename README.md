@@ -6,8 +6,8 @@ Ricevitore HF via rete **KiwiSDR** per **M5Stack Tab5**, pensato per l'uso radio
 
 Progetto di IU1OLR. Il protocollo KiwiSDR viene da *ADV SDR* (Cardputer ADV), il decoder CW da *CW Assist* (OLR Suite).
 
-## Funzioni (v0.1)
-- Collegamento WiFi automatico con le reti già salvate dalla OLR Suite (`/suite_config.txt` sulla SD, chiavi `WIFIn_SSID`/`WIFIn_PASS`)
+## Funzioni (v0.2)
+- Pagina WiFi: ricerca automatica delle reti, tocco sulla rete, password, salvataggio in `/kiwisdr_tab5.txt` (stessa sintassi `WIFIn_SSID`/`WIFIn_PASS` della OLR Suite). Usa anche le reti già salvate dalla OLR Suite (`/suite_config.txt`), senza modificarlo
 - Elenco dei ricevitori: ultimo usato, preferiti, zone (Italia/Europa/America), inserimento manuale `host:porta`
 - Frequenza grande: si trascina col dito per sintonizzare, si tocca per scriverla in kHz; frecce `<` `>` e `<<` `>>`; passo 10 Hz - 5 kHz
 - Bande 160-10 m con memoria di frequenza e modo per ogni banda
@@ -32,8 +32,8 @@ HF receiver for the **M5Stack Tab5** that listens through the **KiwiSDR** networ
 
 Project by IU1OLR. The KiwiSDR protocol comes from *ADV SDR* (Cardputer ADV), the CW decoder from *CW Assist* (OLR Suite).
 
-### Features (v0.1)
-- Automatic WiFi connection using the networks already saved by OLR Suite (`/suite_config.txt` on the SD card)
+### Features (v0.2)
+- WiFi page: automatic scan, tap a network, enter the password, saved in `/kiwisdr_tab5.txt`. Networks already saved by OLR Suite (`/suite_config.txt`) are used too, never modified
 - Receiver list: last used, favourites, areas, manual `host:port` entry
 - Large frequency display: drag to tune, tap to type it in kHz; `<` `>` `<<` `>>` buttons; 10 Hz - 5 kHz steps
 - 160-10 m bands with per-band frequency and mode memory
