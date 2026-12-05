@@ -81,7 +81,7 @@ enum {
   B_WIFI = 650, B_WIFI_SCAN, B_WIFI_BACK, B_WIFI_UP, B_WIFI_DN,
   B_WIFI_NET0 = 660,       // 660..669 reti trovate
   B_WIFI_FORGET0 = 680,    // 680..683 reti salvate da togliere
-  B_PITCH = 689, B_ZOOM_IN = 690, B_ZOOM_OUT, B_SPEC, B_LIST_UP, B_LIST_DN, B_LIST_REFRESH, B_LOCATOR,
+  B_OUT = 688, B_PITCH = 689, B_ZOOM_IN = 690, B_ZOOM_OUT, B_SPEC, B_LIST_UP, B_LIST_DN, B_LIST_REFRESH, B_LOCATOR,
   B_KEY0 = 700,            // tastiera
 };
 
@@ -149,6 +149,43 @@ static const char *rotLabel() {
     case 3: return T("Vert.", "Portrait");
     default: return T("Auto", "Auto");
   }
+}
+
+// --- uscita audio: altoparlante / cuffie (v0.7) ---
+// Il codec del Tab5 manda l'audio sia al jack cuffie sia all'amplificatore
+// dell'altoparlante (NS4150B), che M5Unified tiene sempre acceso: con le
+// cuffie inserite si sentiva da tutte e due. Sul Tab5 l'amplificatore si
+// comanda dall'espansore I/O PI4IOE5V6408 a 0x43, uscita P1 (SPK_EN, stesso
+// bit usato da M5Unified), e l'inserimento delle cuffie si legge sullo
+// stesso espansore, ingresso P7 (HP_DET, documentazione M5Stack Tab5).
+// In automatico: cuffie inserite -> altoparlante spento.
+static const uint8_t IOX1_ADDR = 0x43, IOX_REG_OUT = 0x05, IOX_REG_IN = 0x0F;
+static bool hpIn = false;          // cuffie inserite (ultima lettura)
+static int8_t spkOnState = -1;     // stato attuale dell'amplificatore (-1 = sconosciuto)
+
+static bool readHeadphones() {
+  uint8_t v = M5.In_I2C.readRegister8(IOX1_ADDR, IOX_REG_IN, 400000);
+  bool hp = (v & 0x80) != 0;
+  return S.hpInvert ? !hp : hp;
+}
+
+static void setSpeakerAmp(bool on) {
+  if (spkOnState == (int8_t)on) return;
+  if (on) M5.In_I2C.bitOn(IOX1_ADDR, IOX_REG_OUT, 0b00000010, 400000);
+  else M5.In_I2C.bitOff(IOX1_ADDR, IOX_REG_OUT, 0b00000010, 400000);
+  spkOnState = on;
+  Serial.printf("[audio] altoparlante %s (cuffie %s)\n", on ? "acceso" : "spento", hpIn ? "inserite" : "non inserite");
+}
+
+static void applyAudioOut() {
+  bool spk = (S.audioOut == 1) || (S.audioOut == 0 && !hpIn);
+  setSpeakerAmp(spk);
+}
+
+static const char *outLabel() {
+  if (S.audioOut == 1) return T("Altoparl.", "Speaker");
+  if (S.audioOut == 2) return T("Cuffie", "Phones");
+  return hpIn ? T("Auto: cuffie", "Auto: phones") : T("Auto: altop.", "Auto: spkr");
 }
 
 // --- stato WiFi in cache (v0.6) ---
@@ -461,8 +498,9 @@ static void drawTopBar() {
   D.drawFastHLine(0, TOP_H - 1, SW, Col::BORDER);
   String nm = rxName;
   D.setFont(&fonts::FreeSansBold12pt7b);
-  while (nm.length() > 3 && D.textWidth(nm) > SW - 380) nm.remove(nm.length() - 1);
+  while (nm.length() > 3 && D.textWidth(nm) > SW - 590) nm.remove(nm.length() - 1);
   textAt(nm.c_str(), 20, 18, &fonts::FreeSansBold12pt7b, Col::ACCENT, Col::PANEL, textdatum_t::middle_left);
+  button(B_OUT,  SW - 560, 8, 200, TOP_H - 16, outLabel(), S.audioOut != 0, &fonts::FreeSansBold12pt7b, hpIn ? Col::OK : Col::TEXT);
   button(B_ROT,  SW - 350, 8, 160, TOP_H - 16, rotLabel());
   button(B_BACK, SW - 180, 8, 160, TOP_H - 16, T("Ricevitori", "Receivers"), false, &fonts::FreeSansBold12pt7b, Col::ACCENT2);
 }
@@ -477,8 +515,9 @@ static void drawStatusLine() {
   else if (kiwiStatusMsg[0]) { snprintf(st, sizeof(st), "%s", kiwiStatusMsg); col = Col::WARN; }
   else if (ks == KS_CONNECTING || ks == KS_RECEIVING) { snprintf(st, sizeof(st), T("Connessione a %s...", "Connecting to %s..."), S.lastHost.c_str()); col = Col::WARN; }
   else snprintf(st, sizeof(st), "%s", T("Non connesso", "Not connected"));
-  D.fillRect(20, 34, SW - 380, 28, Col::PANEL);
-  if (portrait && strlen(st) > 34) st[34] = 0;
+  D.fillRect(20, 34, SW - 590, 28, Col::PANEL);
+  D.setFont(&fonts::FreeSans9pt7b);
+  { int l = strlen(st); while (l > 3 && D.textWidth(st) > SW - 600) st[--l] = 0; }
   textAt(st, 20, 48, &fonts::FreeSans9pt7b, col, Col::PANEL, textdatum_t::middle_left);
 }
 
@@ -710,6 +749,120 @@ static void drawCwPanel(bool full) {
   drawCwHeader();
 }
 
+static void cwNewLine();
+
+// --- separazione delle parole attaccate (v0.7) ---
+// Il decoder a volte non sente la pausa tra due parole e le scrive unite,
+// es. "DEF5ROXF5ROX". Quando una parola e' finita, si prova a dividerla in
+// pezzi tutti riconosciuti (parole chiave CQ/DE/TU..., nominativi, RST): se
+// ci si riesce con un punteggio migliore della parola intera, si mostra
+// divisa -> "DE F5ROX F5ROX". Regole prudenti, per non spezzare nomi e
+// parole normali:
+//  - ogni pezzo deve essere riconosciuto, nessun avanzo;
+//  - serve almeno un nominativo, oppure la stessa parola chiave ripetuta (CQCQ);
+//  - "K" da sola solo in fondo e "R" da sola solo all'inizio, con punteggio
+//    basso (un nominativo che finisce per K, es. IK2ABK, resta intero).
+static const char *const CW_SEG_WORDS[] = { "CQ", "DE", "TU", "73", "88", "QRZ", "QRL", "QSL", "QRS", "QRQ", "AGN", "PSE", "TNX",
+                                            "FB", "RR", "UR", "ES", "POTA", "SOTA", "TEST", "DX", "GM", "GA", "GE", "HI", "BK", "KN",
+                                            "SK", "NAME", "OP", "QTH", "RIG", "ANT", "WX", "PWR", "RST", "5NN", "599", "TNX", nullptr };
+enum { SEG_NONE = 0, SEG_KEY, SEG_CALL, SEG_RST, SEG_K, SEG_R };
+
+static int cwSegPieceScore(const char *w, int n, bool first, bool last, uint8_t *kind) {
+  if (n == 1 && w[0] == 'K' && last && !first) { *kind = SEG_K; return 1; }
+  if (n == 1 && w[0] == 'R' && first && !last) { *kind = SEG_R; return 1; }
+  if (n >= 2 && cwWordIs(w, n, CW_SEG_WORDS)) { *kind = SEG_KEY; return 2 * n; }
+  if (cwIsRst(w, n)) { *kind = SEG_RST; return 5; }
+  if (n >= 4 && cwIsCallsign(w, n)) { *kind = SEG_CALL; return 10; }
+  *kind = SEG_NONE;
+  return -1000;
+}
+
+// Ritorna true e scrive in out la versione divisa (pezzi separati da spazio).
+// Programmazione dinamica sulle coppie (fine, inizio dell'ultimo pezzo), cosi'
+// si puo' premiare la ripetizione: "F5ROXF5ROX" diventa "F5ROX F5ROX" e non
+// "F5RO XF5ROX" (anche XF5ROX ha la forma di un nominativo).
+static bool cwSegment(const char *w, int n, char *out, size_t outSz) {
+  if (n < 4 || n > 30) return false;
+  for (int i = 0; i < n; i++) if (!isalnum((unsigned char)w[i]) && w[i] != '/') return false;
+  const int NEG = -100000;
+  static int best[31][31];          // best[i][j]: miglior punteggio fino a i, ultimo pezzo [j,i)
+  static signed char prevStart[31][31];
+  static uint8_t kindOf[31][31];
+  for (int i = 0; i <= n; i++) for (int j = 0; j <= n; j++) { best[i][j] = NEG; prevStart[i][j] = -1; kindOf[i][j] = SEG_NONE; }
+  for (int i = 1; i <= n; i++) {
+    for (int j = 0; j < i; j++) {
+      uint8_t k;
+      int sc = cwSegPieceScore(w + j, i - j, j == 0, i == n, &k);
+      if (sc < 0) continue;
+      if (j == 0) { best[i][0] = sc - 1; kindOf[i][0] = k; continue; }
+      for (int p = 0; p < j; p++) {   // pezzo precedente [p,j)
+        if (best[j][p] == NEG) continue;
+        int v = best[j][p] + sc - 1;
+        if (j - p == i - j && !strncmp(w + p, w + j, i - j) && (k == SEG_CALL || k == SEG_KEY || k == SEG_RST)) v += 8;   // ripetizione
+        if (v > best[i][j]) { best[i][j] = v; prevStart[i][j] = p; kindOf[i][j] = k; }
+      }
+    }
+  }
+  int bj = -1, bv = NEG;
+  for (int j = 1; j < n; j++) if (best[n][j] > bv) { bv = best[n][j]; bj = j; }   // almeno due pezzi
+  if (bj < 0) return false;
+  // ricostruzione dei pezzi (dall'ultimo al primo)
+  int st[31], en[31], kd[31], np = 0;
+  for (int i = n, j = bj; i > 0;) {
+    st[np] = j; en[np] = i; kd[np] = kindOf[i][j]; np++;
+    if (j == 0) break;
+    int p = prevStart[i][j];
+    i = j; j = p;
+  }
+  bool hasCall = false, repeat = false, allKeys = true;
+  for (int q = 0; q < np; q++) {
+    if (kd[q] == SEG_CALL) hasCall = true;
+    if (kd[q] != SEG_KEY && kd[q] != SEG_RST) allKeys = false;
+    if (q + 1 < np && en[q] - st[q] == en[q + 1] - st[q + 1] && !strncmp(w + st[q], w + st[q + 1], en[q] - st[q])) repeat = true;
+  }
+  if (!hasCall && !repeat && !allKeys) return false;
+  // se la parola intera ha gia' la forma di un nominativo (es. IK2ABK) la si
+  // divide solo se comincia con una parola chiave (DEF5ROX) o c'e' una ripetizione
+  uint8_t kw;
+  int whole = cwSegPieceScore(w, n, true, true, &kw);
+  if (whole > 0) {
+    bool startsKey = (kd[np - 1] == SEG_KEY);
+    if (!startsKey && !repeat) return false;
+    if (whole - 1 >= bv) return false;
+  }
+  size_t o = 0;
+  for (int q = np - 1; q >= 0; q--) {
+    if (o && o < outSz - 1) out[o++] = ' ';
+    for (int k = st[q]; k < en[q] && o < outSz - 1; k++) out[o++] = w[k];
+  }
+  out[o] = 0;
+  return true;
+}
+
+// Controlla l'ultima parola della riga in corso appena finisce (spazio/a capo)
+static bool cwFixLastWord(char *cur) {
+  int end = cwCol;
+  while (end > 0 && cur[end - 1] == ' ') end--;
+  int st = end;
+  while (st > 0 && cur[st - 1] != ' ') st--;
+  if (end - st < 4) return false;
+  char fixed[64];
+  if (!cwSegment(cur + st, end - st, fixed, sizeof(fixed))) return false;
+  int fl = strlen(fixed);
+  if (st + fl > cwCols) {   // non ci sta nella riga: la parola corretta va a capo
+    cur[st] = 0;
+    while (st > 0 && cur[st - 1] == ' ') cur[--st] = 0;
+    cwNewLine();
+    strlcpy(cwLines[CW_MAXLINES - 1], fixed, CW_MAXCOLS + 1);
+    cwCol = strlen(cwLines[CW_MAXLINES - 1]);
+    return true;   // c'e' stato un a capo
+  }
+  memcpy(cur + st, fixed, fl);
+  cwCol = st + fl;
+  cur[cwCol] = 0;
+  return false;
+}
+
 static void cwNewLine() {
   for (int l = 0; l < CW_MAXLINES - 1; l++) memcpy(cwLines[l], cwLines[l + 1], CW_MAXCOLS + 1);
   memset(cwLines[CW_MAXLINES - 1], 0, CW_MAXCOLS + 1);
@@ -723,6 +876,7 @@ static void cwAppend(const char *s, int n) {
   char *cur = cwLines[CW_MAXLINES - 1];
   for (int i = 0; i < n; i++) {
     char c = s[i];
+    if ((c == ' ' || c == '\n') && cwCol > 0 && cwFixLastWord(cur)) scrolled = true;
     if (c == '\n') { cwNewLine(); scrolled = true; continue; }
     if (cwCol == 0 && c == ' ') continue;
     if (cwCol >= cwCols) {
@@ -957,6 +1111,10 @@ static void rxTouch(const TouchDetail &t) {
     }
     switch (id) {
       case B_BACK: kiwiRequestDisconnect(); settingsSave(); settingsDirty = false; screen = SCR_LIST; drawList(); break;
+      case B_OUT:
+        S.audioOut = (S.audioOut + 1) % 3; markDirty();
+        applyAudioOut(); drawTopBar();
+        break;
       case B_ROT:
         S.rotMode = (S.rotMode + 1) % 4; markDirty();
         curRot = wantedRot();
@@ -1513,6 +1671,9 @@ void setup() {
 
   M5.Speaker.begin();
   M5.Speaker.setVolume(S.volume);
+  hpIn = readHeadphones();
+  Serial.printf("[audio] ingresso cuffie (HP_DET) all'avvio: %d\n", hpIn ? 1 : 0);
+  applyAudioOut();
   kiwiStartTask();
 
   bool ok = false;
@@ -1566,6 +1727,17 @@ void loop() {
     if (r == curRot) pendCnt = 0;
     else if (r == pendRot) { if (++pendCnt >= 4) { curRot = r; pendCnt = 0; if (screen == SCR_KEYPAD) drawKeypad(); else redrawScreen(); } }
     else { pendRot = r; pendCnt = 1; }
+  }
+  static uint32_t lastHp = 0;
+  if (now - lastHp > 400) {   // cuffie inserite / tolte
+    lastHp = now;
+    bool h = readHeadphones();
+    if (h != hpIn) {
+      hpIn = h;
+      Serial.printf("[audio] cuffie %s\n", hpIn ? "inserite" : "tolte");
+      applyAudioOut();
+      if (screen == SCR_RX) drawTopBar();
+    }
   }
   if (screen == SCR_WIFI) {
     static uint32_t lastPoll = 0;

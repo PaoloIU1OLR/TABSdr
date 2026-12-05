@@ -21,7 +21,7 @@ struct TouchDetail {
 };
 
 #define APP_NAME    "TABSdr"
-#define APP_VERSION "0.6"   // da alzare a ogni versione consegnata
+#define APP_VERSION "0.7"   // da alzare a ogni versione consegnata
 
 // Data e ora di compilazione, in formato italiano (es. "05/12/2026 12:30"):
 // cambiano da sole a ogni compilazione, cosi' sullo schermo d'avvio si vede

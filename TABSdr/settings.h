@@ -30,6 +30,8 @@ struct AppSettings {
   uint8_t volume = 160;
   uint8_t rotMode = 0;       // 0 = automatica (giroscopio), 1 = orizzontale, 2 = orizzontale capovolta, 3 = verticale
   String callsign;           // nominativo (chiave CALL, come nella Suite): evidenziato nel decoder CW
+  uint8_t audioOut = 0;      // 0 = automatico (cuffie inserite -> altoparlante spento), 1 = sempre altoparlante, 2 = solo cuffie
+  bool hpInvert = false;     // HPINV=1 se il rilevamento cuffie risultasse al contrario
   uint8_t stepIdx = 1;       // indice in TUNE_STEPS
   bool autoMode = true;      // modo automatico secondo il segmento di banda
   bool cwDecoder = true;     // decoder CW attivo in modo CW
@@ -97,6 +99,8 @@ static void appKV(const String &k, const String &v) {
   else if (k == "ROT") S.rotMode = (v.toInt() == 3) ? 2 : 1;   // chiave delle versioni fino alla 0.4
   else if (k == "ROTMODE") S.rotMode = (uint8_t)constrain(v.toInt(), 0, 3);
   else if (k == "CALL") S.callsign = v;
+  else if (k == "OUT") S.audioOut = (uint8_t)constrain(v.toInt(), 0, 2);
+  else if (k == "HPINV") S.hpInvert = v.toInt() != 0;
   else if (k == "PITCH") { int p = v.toInt(); if (p >= 300 && p <= 1200) cwPitch() = p; }
   else if (k == "STEP") S.stepIdx = (uint8_t)constrain(v.toInt(), 0, N_STEPS - 1);
   else if (k == "AUTO") S.autoMode = v.toInt() != 0;
@@ -159,6 +163,7 @@ inline bool settingsSave() {
   f.printf("VOL=%u\nROTMODE=%u\nSTEP=%u\nAUTO=%d\nCWDEC=%d\nBAND=%u\n",
            S.volume, S.rotMode, S.stepIdx, S.autoMode ? 1 : 0, S.cwDecoder ? 1 : 0, S.band);
   f.printf("BWSSB=%u\nBWCW=%u\nBWAM=%u\nPITCH=%d\n", S.bwSsb, S.bwCw, S.bwAm, cwPitch());
+  f.printf("OUT=%u\nHPINV=%d\n", S.audioOut, S.hpInvert ? 1 : 0);
   f.printf("LASTHOST=%s\nLASTPORT=%u\nLASTNAME=%s\n", S.lastHost.c_str(), S.lastPort, S.lastName.c_str());
   for (int i = 0; i < MAX_WIFI; i++) {
     f.printf("WIFI%d_SSID=%s\n", i + 1, S.own[i].ssid.c_str());
