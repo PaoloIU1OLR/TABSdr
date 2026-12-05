@@ -81,7 +81,7 @@ enum {
   B_WIFI = 650, B_WIFI_SCAN, B_WIFI_BACK, B_WIFI_UP, B_WIFI_DN,
   B_WIFI_NET0 = 660,       // 660..669 reti trovate
   B_WIFI_FORGET0 = 680,    // 680..683 reti salvate da togliere
-  B_ZOOM_IN = 690, B_ZOOM_OUT, B_SPEC, B_LIST_UP, B_LIST_DN, B_LIST_REFRESH, B_LOCATOR,
+  B_PITCH = 689, B_ZOOM_IN = 690, B_ZOOM_OUT, B_SPEC, B_LIST_UP, B_LIST_DN, B_LIST_REFRESH, B_LOCATOR,
   B_KEY0 = 700,            // tastiera
 };
 
@@ -149,6 +149,25 @@ static const char *rotLabel() {
     case 3: return T("Vert.", "Portrait");
     default: return T("Auto", "Auto");
   }
+}
+
+// --- stato WiFi in cache (v0.6) ---
+// Sul Tab5 il WiFi e' su un chip separato (ESP32-C6): ogni WiFi.SSID() /
+// WiFi.RSSI() e' una richiesta a quel chip e, mentre e' in corso una
+// ricerca reti, puo' restare in attesa a lungo. Ridisegnare l'elenco o la
+// pagina WiFi ne faceva parecchie: da qui la lentezza nell'uscire dalla
+// pagina WiFi. Ora si leggono al massimo ogni 3 s, e mai durante la ricerca.
+static String wifiSsidC;
+static int wifiRssiC = 0;
+static bool wifiOkC = false;
+static uint32_t wifiInfoAt = 0;
+static bool scanning = false;
+static void wifiInfoRefresh(bool force = false) {
+  if (scanning) return;
+  if (!force && wifiInfoAt && millis() - wifiInfoAt < 3000) return;
+  wifiInfoAt = millis();
+  wifiOkC = WiFi.status() == WL_CONNECTED;
+  if (wifiOkC) { wifiSsidC = WiFi.SSID(); wifiRssiC = WiFi.RSSI(); } else { wifiSsidC = ""; wifiRssiC = 0; }
 }
 
 // ----------------------------------------------------------------------------
@@ -453,7 +472,8 @@ static void drawStatusLine() {
   char st[120];
   uint32_t col = Col::DIM;
   uint8_t ks = kiwiState;
-  if (ks == KS_RECEIVING && kiwiAudioFlowing) { snprintf(st, sizeof(st), T("In ricezione  -  WiFi %d dBm", "Receiving  -  WiFi %d dBm"), (int)WiFi.RSSI()); col = Col::OK; }
+  wifiInfoRefresh();
+  if (ks == KS_RECEIVING && kiwiAudioFlowing) { snprintf(st, sizeof(st), T("In ricezione  -  WiFi %d dBm", "Receiving  -  WiFi %d dBm"), wifiRssiC); col = Col::OK; }
   else if (kiwiStatusMsg[0]) { snprintf(st, sizeof(st), "%s", kiwiStatusMsg); col = Col::WARN; }
   else if (ks == KS_CONNECTING || ks == KS_RECEIVING) { snprintf(st, sizeof(st), T("Connessione a %s...", "Connecting to %s..."), S.lastHost.c_str()); col = Col::WARN; }
   else snprintf(st, sizeof(st), "%s", T("Non connesso", "Not connected"));
@@ -658,7 +678,7 @@ static void drawCwLine(int vi) {   // vi = riga visibile 0..cwVis-1
 }
 
 static void drawCwHeader() {
-  int wHdr = SW - 380;
+  int wHdr = SW - 540;
   D.fillRect(30, CW_Y + 8, wHdr, 44, Col::PANEL);
   if (mode != M_CW) {
     textAt(portrait ? T("Decoder: modo CW", "Decoder: CW mode") : T("Decoder CW: si attiva in modo CW", "CW decoder: switch to CW mode"),
@@ -683,6 +703,8 @@ static void drawCwPanel(bool full) {
     button(B_CWDEC, SW - 340, CW_Y + 8, 170, 44, S.cwDecoder ? "Decoder ON" : "Decoder OFF", S.cwDecoder,
            &fonts::FreeSansBold12pt7b, S.cwDecoder ? Col::OK : Col::DIM);
     button(B_CWCLR, SW - 160, CW_Y + 8, 130, 44, T("Pulisci", "Clear"));
+    char pb[24]; snprintf(pb, sizeof(pb), T("Nota %d", "Pitch %d"), CW_PITCH);
+    button(B_PITCH, SW - 500, CW_Y + 8, 150, 44, pb, false, &fonts::FreeSansBold12pt7b, mode == M_CW ? Col::TEXT : Col::DIM);
     for (int i = 0; i < cwVis; i++) drawCwLine(i);
   }
   drawCwHeader();
@@ -730,7 +752,7 @@ static int passbandCenterHz() {
   int bw = currentBw();
   if (mode == M_LSB) return -(SSB_LOW_CUT + bw / 2);
   if (mode == M_USB) return SSB_LOW_CUT + bw / 2;
-  if (mode == M_CW) return CW_PITCH;
+  if (mode == M_CW) return 0;   // v0.6: in CW la frequenza mostrata e' quella del segnale
   return 0;
 }
 
@@ -960,6 +982,14 @@ static void rxTouch(const TouchDetail &t) {
       case B_VOL_UP: S.volume = S.volume < 240 ? S.volume + 15 : 255; M5.Speaker.setVolume(S.volume); markDirty(); drawModeRow(); break;
       case B_CWDEC: S.cwDecoder = !S.cwDecoder; kiwiCwDecodeOn = S.cwDecoder; kiwiCwReset = true; markDirty(); drawCwPanel(true); break;
       case B_CWCLR: cwClear(); drawCwPanel(true); break;
+      case B_PITCH: {
+        int k = 0;
+        for (int i = 0; i < N_CW_PITCHES; i++) if (CW_PITCHES[i] == cwPitch()) k = i;
+        cwPitch() = CW_PITCHES[(k + 1) % N_CW_PITCHES];
+        applyTuning(); kiwiCwReset = true; markDirty();
+        drawCwPanel(true); specForce = true;
+        break;
+      }
     }
     return;
   }
@@ -1088,10 +1118,11 @@ static void drawList() {
   char lb[32]; snprintf(lb, sizeof(lb), "QTH %s", S.locator.length() ? S.locator.c_str() : "?");
   button(B_LOCATOR, 440, 8, 200, TOP_H - 16, lb, false, &fonts::FreeSansBold12pt7b, S.locator.length() ? Col::TEXT : Col::WARN);
   char w[80];
-  if (WiFi.status() == WL_CONNECTED) snprintf(w, sizeof(w), "WiFi %s  %d dBm", WiFi.SSID().c_str(), (int)WiFi.RSSI());
+  wifiInfoRefresh();
+  if (wifiOkC) snprintf(w, sizeof(w), "WiFi %s  %d dBm", wifiSsidC.c_str(), wifiRssiC);
   else snprintf(w, sizeof(w), "%s", T("WiFi non connesso", "WiFi not connected"));
   bool port = SH > SW;
-  if (!port) textAt(w, SW - 20, TOP_H / 2, &fonts::FreeSans12pt7b, WiFi.status() == WL_CONNECTED ? Col::OK : Col::ERR, Col::PANEL, textdatum_t::middle_right);
+  if (!port) textAt(w, SW - 20, TOP_H / 2, &fonts::FreeSans12pt7b, wifiOkC ? Col::OK : Col::ERR, Col::PANEL, textdatum_t::middle_right);
 
   int x, rw, ry, rh = 76;
   if (!port) {
@@ -1115,7 +1146,7 @@ static void drawList() {
   } else {
     // verticale: stato WiFi, ultimo usato e schede in alto (3 colonne), elenco sotto
     int y = TOP_H + 10;
-    textAt(w, 20, y + 12, &fonts::FreeSans12pt7b, WiFi.status() == WL_CONNECTED ? Col::OK : Col::ERR, Col::BG, textdatum_t::middle_left);
+    textAt(w, 20, y + 12, &fonts::FreeSans12pt7b, wifiOkC ? Col::OK : Col::ERR, Col::BG, textdatum_t::middle_left);
     y += 34;
     if (S.lastHost.length()) {
       char l[96]; snprintf(l, sizeof(l), "%s: %s", T("Riprendi", "Resume"), S.lastName.length() ? S.lastName.c_str() : S.lastHost.c_str());
@@ -1255,7 +1286,6 @@ static void listTouch(const TouchDetail &t) {
 struct ScanNet { String ssid; int32_t rssi; bool open; };
 static ScanNet scanNets[MAX_SCAN];
 static int scanCount = 0;
-static bool scanning = false;
 static int scanPage = 0;
 static int WIFI_ROWS = 6;
 static String wifiPendingSsid;
@@ -1312,9 +1342,10 @@ static void drawWifi() {
 
   // stato connessione
   char st[96];
-  if (WiFi.status() == WL_CONNECTED) snprintf(st, sizeof(st), T("Connesso a %s  (%d dBm)", "Connected to %s  (%d dBm)"), WiFi.SSID().c_str(), (int)WiFi.RSSI());
+  wifiInfoRefresh();
+  if (wifiOkC) snprintf(st, sizeof(st), T("Connesso a %s  (%d dBm)", "Connected to %s  (%d dBm)"), wifiSsidC.c_str(), wifiRssiC);
   else snprintf(st, sizeof(st), "%s", T("Non connesso", "Not connected"));
-  textAt(st, 20, TOP_H + 26, &fonts::FreeSans12pt7b, WiFi.status() == WL_CONNECTED ? Col::OK : Col::WARN, Col::BG, textdatum_t::middle_left);
+  textAt(st, 20, TOP_H + 26, &fonts::FreeSans12pt7b, wifiOkC ? Col::OK : Col::WARN, Col::BG, textdatum_t::middle_left);
   if (wifiMsg[0]) textAt(wifiMsg, 20, TOP_H + 60, &fonts::FreeSans12pt7b, wifiMsgCol, Col::BG, textdatum_t::middle_left);
 
   // colonna sinistra: reti salvate da KiwiSdr
@@ -1347,7 +1378,7 @@ static void drawWifi() {
   for (int i = first; i < scanCount && i < first + WIFI_ROWS; i++) {
     int yy = y + (i - first) * (rh + 8);
     bool known = wifiKnown(scanNets[i].ssid);
-    bool cur = WiFi.status() == WL_CONNECTED && WiFi.SSID() == scanNets[i].ssid;
+    bool cur = wifiOkC && wifiSsidC == scanNets[i].ssid;
     uint32_t bg = cur ? Col::ACCENT_D : Col::PANEL2;
     D.fillRoundRect(x, yy, w - 130, rh, 10, bg);
     D.drawRoundRect(x, yy, w - 130, rh, 10, cur ? Col::ACCENT : Col::BORDER);
@@ -1378,6 +1409,7 @@ static void wifiTryConnect(const String &ssid, const String &pass) {
   WiFi.begin(ssid.c_str(), pass.c_str());
   uint32_t t0 = millis();
   while (WiFi.status() != WL_CONNECTED && millis() - t0 < 12000) delay(100);
+  wifiInfoRefresh(true);
   if (WiFi.status() == WL_CONNECTED) {
     wifiSaveOwn(ssid, pass);
     bool ok = settingsSave();
@@ -1400,7 +1432,10 @@ static void wifiTouch(const TouchDetail &t) {
   if (!t.wasPressed()) return;
   int id = btnHit(t.x, t.y);
   if (id < 0) return;
-  if (id == B_WIFI_BACK) { screen = SCR_LIST; drawList(); return; }
+  if (id == B_WIFI_BACK) {
+    if (scanning) { WiFi.scanDelete(); scanning = false; }   // non aspettare la fine della ricerca
+    screen = SCR_LIST; drawList(); return;
+  }
   if (id == B_WIFI_SCAN) { wifiMsg[0] = 0; wifiStartScan(); drawWifi(); return; }
   if (id == B_WIFI_UP && scanPage > 0) { scanPage--; drawWifi(); return; }
   if (id == B_WIFI_DN && (scanPage + 1) * WIFI_ROWS < scanCount) { scanPage++; drawWifi(); return; }

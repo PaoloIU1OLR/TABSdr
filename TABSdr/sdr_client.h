@@ -40,6 +40,10 @@ static volatile float   kiwiFreqKhz = 7100.0f;
 static volatile uint8_t kiwiMode = M_LSB;
 static volatile int     kiwiLowCut = -2700, kiwiHighCut = -200;
 static volatile bool    kiwiTuneDirty = false;
+// Cio' che si manda davvero al ricevitore: in CW si usa USB spostato della
+// nota (frequenza mostrata = frequenza del segnale, come sulle radio).
+static volatile float   kiwiSendFreqKhz = 7100.0f;
+static const char *volatile kiwiSendMode = "lsb";
 
 // Decoder CW
 static volatile bool kiwiCwDecodeOn = false;
@@ -78,10 +82,12 @@ inline void kiwiSetTuning(float khz, uint8_t mode, int bwHz) {
   switch (mode) {
     case M_LSB: lo = -(SSB_LOW_CUT + bwHz); hi = -SSB_LOW_CUT; break;
     case M_USB: lo = SSB_LOW_CUT; hi = SSB_LOW_CUT + bwHz; break;
-    case M_CW:  lo = CW_PITCH - bwHz / 2; hi = CW_PITCH + bwHz / 2; if (lo < 50) lo = 50; break;
+    case M_CW:  lo = CW_PITCH - bwHz / 2; hi = CW_PITCH + bwHz / 2; if (lo < 50) lo = 50; break;   // in USB, centrato sulla nota
     default:    lo = -bwHz / 2; hi = bwHz / 2; break;
   }
   kiwiFreqKhz = khz; kiwiMode = mode; kiwiLowCut = lo; kiwiHighCut = hi;
+  if (mode == M_CW) { kiwiSendMode = "usb"; kiwiSendFreqKhz = khz - CW_PITCH / 1000.0f; }
+  else { kiwiSendMode = MODE_KIWI[mode]; kiwiSendFreqKhz = khz; }
   kiwiTuneDirty = true;
 }
 
@@ -368,8 +374,8 @@ static void sendTune() {
     sendTxt(snd, agcMode ? "SET agc=1 hang=0 thresh=-130 slope=6 decay=500 manGain=50"
                          : "SET agc=1 hang=1 thresh=-100 slope=3 decay=3000 manGain=50");
   }
-  snprintf(buf, sizeof(buf), "SET mod=%s low_cut=%d high_cut=%d freq=%.2f",
-           MODE_KIWI[kiwiMode], (int)kiwiLowCut, (int)kiwiHighCut, (float)kiwiFreqKhz);
+  snprintf(buf, sizeof(buf), "SET mod=%s low_cut=%d high_cut=%d freq=%.3f",
+           kiwiSendMode, (int)kiwiLowCut, (int)kiwiHighCut, (float)kiwiSendFreqKhz);
   sendTxt(snd, buf);
   Serial.printf("[rx] %s\n", buf);
 }

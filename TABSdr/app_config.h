@@ -21,7 +21,7 @@ struct TouchDetail {
 };
 
 #define APP_NAME    "TABSdr"
-#define APP_VERSION "0.5"   // da alzare a ogni versione consegnata
+#define APP_VERSION "0.6"   // da alzare a ogni versione consegnata
 
 // Data e ora di compilazione, in formato italiano (es. "05/12/2026 12:30"):
 // cambiano da sole a ogni compilazione, cosi' sullo schermo d'avvio si vede
@@ -77,7 +77,16 @@ static const int BW_AM[]  = { 6000, 9000 };
 #define N_BW_CW  (int)(sizeof(BW_CW)  / sizeof(BW_CW[0]))
 #define N_BW_AM  (int)(sizeof(BW_AM)  / sizeof(BW_AM[0]))
 #define SSB_LOW_CUT 200      // Hz, bordo basso della banda passante SSB
-#define CW_PITCH    500      // Hz, nota del CW (offset BFO di default dei KiwiSDR)
+// Nota del CW (Hz), regolabile dal tasto "Nota" nel pannello CW (v0.6).
+// Prima era fissa a 500 Hz (la nota dei ricevitori in modo "cw"): troppo
+// bassa per il piccolo altoparlante del Tab5, che sotto i 700-800 Hz rende
+// pochissimo - per questo in CW anche un S9 si sentiva appena, mentre la
+// fonia (300-3000 Hz) andava bene. Ora il CW si riceve in USB spostato
+// della nota scelta, come su una radio vera.
+static const int CW_PITCHES[] = { 600, 700, 800, 900 };
+#define N_CW_PITCHES (int)(sizeof(CW_PITCHES) / sizeof(CW_PITCHES[0]))
+inline int &cwPitch() { static int v = 800; return v; }
+#define CW_PITCH (cwPitch())
 
 // --- Bande HF radioamatoriali (i ricevitori web coprono 0-30 MHz) -----------------
 // cwTop: fine del segmento CW (IARU R1) - sotto quel valore il modo
