@@ -1,0 +1,161 @@
+// KiwiSdr - settings.h
+// Lettura/scrittura impostazioni su SD.
+//  - Reti WiFi: lette (solo lettura) da /suite_config.txt, lo stesso file
+//    della OLR Suite Tab5/Cardputer (chiavi WIFIn_SSID / WIFIn_PASS), cosi'
+//    non si reinserisce nulla. KiwiSdr non scrive mai quel file.
+//  - Impostazioni proprie: /kiwisdr_tab5.txt (chiave=valore, una per riga).
+
+#pragma once
+#include <SD.h>
+#include "app_config.h"
+
+#define SUITE_CFG_PATH "/suite_config.txt"
+#define SUITE_CFG_OLD  "/OLR_TAB5/config.txt"
+#define APP_CFG_PATH   "/kiwisdr_tab5.txt"
+#define MAX_WIFI 4
+
+struct WifiCred { String ssid, pass; };
+
+struct FavHost { String name, host; uint16_t port = 8073; };
+
+struct AppSettings {
+  WifiCred wifi[MAX_WIFI];
+  bool sdOk = false;
+
+  uint8_t volume = 160;
+  uint8_t rotation = 1;      // M5.Display.setRotation(): 1 = orizzontale dritto (come la Suite), 3 = capovolto
+  uint8_t stepIdx = 1;       // indice in TUNE_STEPS
+  bool autoMode = true;      // modo automatico secondo il segmento di banda
+  bool cwDecoder = true;     // decoder CW attivo in modo CW
+  int8_t lang = -1;          // -1 = come la Suite, 0 = italiano, 1 = inglese
+  bool suiteEn = false;      // lingua letta da /suite_config.txt
+  uint8_t band = 3;          // 40 m
+  float bandFreq[N_BANDS];
+  uint8_t bandMode[N_BANDS];
+  uint8_t bwSsb = 2, bwCw = 1, bwAm = 0;
+  String lastHost;
+  uint16_t lastPort = 8073;
+  String lastName;
+  FavHost favs[MAX_FAVS];
+  int favCount = 0;
+};
+
+static AppSettings S;
+
+// Modo "naturale" per una frequenza dentro una banda
+inline uint8_t autoModeFor(int band, float khz) {
+  if (khz < BANDS[band].cwTopKhz) return M_CW;
+  return (khz < 10000.0f) ? M_LSB : M_USB;
+}
+
+inline void settingsDefaults() {
+  for (int b = 0; b < N_BANDS; b++) {
+    S.bandFreq[b] = BANDS[b].defKhz;
+    S.bandMode[b] = autoModeFor(b, BANDS[b].defKhz);
+  }
+}
+
+static void parseLines(File &f, void (*kv)(const String &, const String &)) {
+  while (f.available()) {
+    String line = f.readStringUntil('\n');
+    line.trim();
+    if (line.length() == 0 || line[0] == '#') continue;
+    int eq = line.indexOf('=');
+    if (eq <= 0) continue;
+    String k = line.substring(0, eq); k.trim();
+    String v = line.substring(eq + 1); v.trim();
+    kv(k, v);
+  }
+}
+
+static void suiteKV(const String &k, const String &v) {
+  if (k == "LANG") { String u = v; u.toUpperCase(); S.suiteEn = (u == "EN"); }
+  for (int i = 0; i < MAX_WIFI; i++) {
+    if (k == String("WIFI") + (i + 1) + "_SSID") S.wifi[i].ssid = v;
+    else if (k == String("WIFI") + (i + 1) + "_PASS") S.wifi[i].pass = v;
+  }
+}
+
+static void appKV(const String &k, const String &v) {
+  if (k == "LANG") { String u = v; u.toUpperCase(); S.lang = (u == "EN") ? 1 : 0; }
+  else if (k == "VOL") S.volume = (uint8_t)constrain(v.toInt(), 0, 255);
+  else if (k == "ROT") S.rotation = (v.toInt() == 3) ? 3 : 1;
+  else if (k == "STEP") S.stepIdx = (uint8_t)constrain(v.toInt(), 0, N_STEPS - 1);
+  else if (k == "AUTO") S.autoMode = v.toInt() != 0;
+  else if (k == "CWDEC") S.cwDecoder = v.toInt() != 0;
+  else if (k == "BAND") S.band = (uint8_t)constrain(v.toInt(), 0, N_BANDS - 1);
+  else if (k == "BWSSB") S.bwSsb = (uint8_t)constrain(v.toInt(), 0, N_BW_SSB - 1);
+  else if (k == "BWCW") S.bwCw = (uint8_t)constrain(v.toInt(), 0, N_BW_CW - 1);
+  else if (k == "BWAM") S.bwAm = (uint8_t)constrain(v.toInt(), 0, N_BW_AM - 1);
+  else if (k == "LASTHOST") S.lastHost = v;
+  else if (k == "LASTPORT") S.lastPort = (uint16_t)v.toInt();
+  else if (k == "LASTNAME") S.lastName = v;
+  else if (k.startsWith("BF")) {   // BFn = frequenza memorizzata banda n
+    int b = k.substring(2).toInt();
+    if (b >= 0 && b < N_BANDS) {
+      float f = v.toFloat();
+      if (f >= BANDS[b].lowKhz - 50 && f <= BANDS[b].highKhz + 50) S.bandFreq[b] = f;
+    }
+  } else if (k.startsWith("BM")) { // BMn = modo memorizzato banda n
+    int b = k.substring(2).toInt();
+    if (b >= 0 && b < N_BANDS) S.bandMode[b] = (uint8_t)constrain(v.toInt(), 0, M_COUNT - 1);
+  } else if (k.startsWith("FAV") && S.favCount < MAX_FAVS) {   // FAVn=nome|host|porta
+    int p1 = v.indexOf('|'), p2 = v.lastIndexOf('|');
+    if (p1 > 0 && p2 > p1) {
+      FavHost &fh = S.favs[S.favCount++];
+      fh.name = v.substring(0, p1);
+      fh.host = v.substring(p1 + 1, p2);
+      fh.port = (uint16_t)v.substring(p2 + 1).toInt();
+      if (fh.port == 0) fh.port = 8073;
+    }
+  }
+}
+
+inline void settingsLoad() {
+  settingsDefaults();
+  S.sdOk = SD.begin();
+  if (!S.sdOk) { Serial.println("[cfg] SD non disponibile: impostazioni di default"); langEn() = false; return; }
+  const char *suitePath = SD.exists(SUITE_CFG_PATH) ? SUITE_CFG_PATH : SUITE_CFG_OLD;
+  File f = SD.open(suitePath, FILE_READ);
+  if (f) { parseLines(f, suiteKV); f.close(); Serial.printf("[cfg] reti WiFi lette da %s\n", suitePath); }
+  else Serial.println("[cfg] file della Suite non trovato: nessuna rete WiFi nota");
+  File g = SD.open(APP_CFG_PATH, FILE_READ);
+  if (g) { parseLines(g, appKV); g.close(); Serial.println("[cfg] impostazioni KiwiSdr lette"); }
+  langEn() = (S.lang >= 0) ? (S.lang == 1) : S.suiteEn;
+}
+
+inline bool settingsSave() {
+  if (!S.sdOk) return false;
+  const char *tmp = "/kiwisdr_tab5.tmp";
+  SD.remove(tmp);
+  File f = SD.open(tmp, FILE_WRITE);
+  if (!f) return false;
+  f.printf("# KiwiSdr Tab5 %s - impostazioni\n", APP_VERSION);
+  if (S.lang >= 0) f.printf("LANG=%s\n", S.lang == 1 ? "EN" : "IT");
+  f.printf("VOL=%u\nROT=%u\nSTEP=%u\nAUTO=%d\nCWDEC=%d\nBAND=%u\n",
+           S.volume, S.rotation, S.stepIdx, S.autoMode ? 1 : 0, S.cwDecoder ? 1 : 0, S.band);
+  f.printf("BWSSB=%u\nBWCW=%u\nBWAM=%u\n", S.bwSsb, S.bwCw, S.bwAm);
+  f.printf("LASTHOST=%s\nLASTPORT=%u\nLASTNAME=%s\n", S.lastHost.c_str(), S.lastPort, S.lastName.c_str());
+  for (int b = 0; b < N_BANDS; b++) f.printf("BF%d=%.2f\nBM%d=%u\n", b, S.bandFreq[b], b, S.bandMode[b]);
+  for (int i = 0; i < S.favCount; i++)
+    f.printf("FAV%d=%s|%s|%u\n", i, S.favs[i].name.c_str(), S.favs[i].host.c_str(), S.favs[i].port);
+  f.close();
+  SD.remove(APP_CFG_PATH);
+  return SD.rename(tmp, APP_CFG_PATH);
+}
+
+// Aggiunge (o sposta in cima) un ricevitore nei preferiti
+inline void favAdd(const String &name, const String &host, uint16_t port) {
+  int found = -1;
+  for (int i = 0; i < S.favCount; i++)
+    if (S.favs[i].host == host && S.favs[i].port == port) { found = i; break; }
+  FavHost fh; fh.name = name; fh.host = host; fh.port = port;
+  int last = (found >= 0) ? found : (S.favCount < MAX_FAVS ? S.favCount++ : MAX_FAVS - 1);
+  for (int i = last; i > 0; i--) S.favs[i] = S.favs[i - 1];
+  S.favs[0] = fh;
+}
+
+inline bool wifiHasAny() {
+  for (int i = 0; i < MAX_WIFI; i++) if (S.wifi[i].ssid.length()) return true;
+  return false;
+}
