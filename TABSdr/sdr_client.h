@@ -165,7 +165,32 @@ static int ringHead = 0, ringTail = 0, ringCount = 0;
 static bool playing = false;
 static int16_t chunkBuf[3][CHUNK];
 static int chunkIdx = 0;
-static const float GAIN = 0.7f;   // margine contro il clipping a volume alto
+// --- livello audio automatico (v0.5) ---
+// In CW l'audio arrivava bassissimo e distorto anche al 100%: il filtro
+// stretto lascia passare poca energia (livello basso) e i picchi del tono,
+// moltiplicati per l'amplificazione dell'altoparlante del Tab5 (x4 in
+// M5Unified), andavano in saturazione. Qui un controllo automatico porta
+// sempre il segnale a un livello fisso (attacco immediato, rilascio lento)
+// con un limitatore morbido: il volume del Tab5 diventa davvero il volume.
+static float agcEnv = 1000.0f, agcGain = 1.0f;
+static const float AGC_TARGET = 5500.0f;   // picco desiderato (x4 dell'altoparlante = vicino al fondo scala)
+static const float AGC_MAX_GAIN = 16.0f;   // +24 dB al massimo, per non gonfiare il fruscio
+static const float AGC_LIMIT = 6500.0f;    // oltre questo il limitatore arrotonda i picchi (massimo 8000)
+static inline int16_t agcProcess(int16_t in) {
+  float x = in, a = fabsf(x);
+  agcEnv = (a > agcEnv) ? a : agcEnv * 0.99985f;          // inviluppo: sale subito, scende in ~0,5 s
+  float target = AGC_TARGET / (agcEnv < 50.0f ? 50.0f : agcEnv);
+  if (target > AGC_MAX_GAIN) target = AGC_MAX_GAIN;
+  agcGain += (target < agcGain ? 0.05f : 0.0008f) * (target - agcGain);   // giu' veloce, su lento
+  float y = x * agcGain;
+  float ay = fabsf(y);
+  if (ay > AGC_LIMIT) {   // limitatore morbido
+    float over = (ay - AGC_LIMIT) / 3000.0f;
+    ay = AGC_LIMIT + 1500.0f * over / (1.0f + over);
+    y = (y < 0) ? -ay : ay;
+  }
+  return (int16_t)y;
+}
 
 static inline void audioReset() {
   ringHead = ringTail = ringCount = 0;
@@ -296,7 +321,7 @@ static void handleSnd(uint8_t *p, size_t n) {
   }
   if (!ns) return;
   if (kiwiCwDecodeOn && kiwiMode == M_CW) cwFeed(pcm, (int)ns);
-  for (size_t i = 0; i < ns; i++) pcm[i] = (int16_t)(pcm[i] * GAIN);
+  for (size_t i = 0; i < ns; i++) pcm[i] = agcProcess(pcm[i]);
   audioPush(pcm, (int)ns);
 }
 
@@ -331,8 +356,18 @@ static bool sendFrame(WsConn &c, uint8_t op, const uint8_t *p, size_t n) {
 }
 static inline void sendTxt(WsConn &c, const char *s) { sendFrame(c, 1, (const uint8_t *)s, strlen(s)); }
 
+static int agcModeSent = -1;
 static void sendTune() {
   char buf[120];
+  // AGC del ricevitore secondo il modo: in CW soglia piu' bassa (-130 dBm),
+  // altrimenti con il filtro stretto i segnali deboli restano sotto la soglia
+  // e l'AGC non interviene (audio bassissimo).
+  int agcMode = (kiwiMode == M_CW) ? 1 : 0;
+  if (agcMode != agcModeSent) {
+    agcModeSent = agcMode;
+    sendTxt(snd, agcMode ? "SET agc=1 hang=0 thresh=-130 slope=6 decay=500 manGain=50"
+                         : "SET agc=1 hang=1 thresh=-100 slope=3 decay=3000 manGain=50");
+  }
   snprintf(buf, sizeof(buf), "SET mod=%s low_cut=%d high_cut=%d freq=%.2f",
            MODE_KIWI[kiwiMode], (int)kiwiLowCut, (int)kiwiHighCut, (float)kiwiFreqKhz);
   sendTxt(snd, buf);
@@ -522,7 +557,7 @@ static void beginConnection(const char *host, uint16_t port) {
   sendTxt(snd, "SET gen=0 mix=-1");
   sendTxt(snd, "SET compression=1");
   sendTxt(snd, "SET ident_user=IU1OLR-Tab5");
-  sendTxt(snd, "SET agc=1 hang=1 thresh=-100 slope=3 decay=3000 manGain=50");
+  agcModeSent = -1;   // l'AGC giusto per il modo lo manda sendTune()
   sendTune();
   kiwiTuneDirty = false;
   wfOpen();

@@ -21,7 +21,22 @@ struct TouchDetail {
 };
 
 #define APP_NAME    "TABSdr"
-#define APP_VERSION "0.4"
+#define APP_VERSION "0.5"   // da alzare a ogni versione consegnata
+
+// Data e ora di compilazione, in formato italiano (es. "05/12/2026 12:30"):
+// cambiano da sole a ogni compilazione, cosi' sullo schermo d'avvio si vede
+// sempre quale build e' installata.
+static const char *buildDateIt() {
+  static char out[12];
+  const char *d = __DATE__;   // "Dec  5 2026"
+  static const char *M = "JanFebMarAprMayJunJulAugSepOctNovDec";
+  int mon = 0;
+  for (int i = 0; i < 12; i++) if (!strncmp(d, M + i * 3, 3)) mon = i + 1;
+  snprintf(out, sizeof(out), "%02d/%02d/%.4s", atoi(d + 4), mon, d + 7);
+  return out;
+}
+#define BUILD_DATE buildDateIt()
+#define BUILD_TIME __TIME__
 
 // --- Lingua (italiano / inglese) --------------------------------------------
 // T("italiano", "English"): sceglie a runtime. La lingua parte da quella

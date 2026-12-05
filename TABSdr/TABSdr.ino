@@ -114,9 +114,41 @@ static void textAt(const char *s, int x, int y, const lgfx::IFont *f, uint32_t f
   D.drawString(s, x, y);
 }
 
+// --- rotazione dello schermo (v0.5) ---
+// Valori di M5.Display.setRotation() sul Tab5, presi dalla OLR Suite Tab5
+// (verificati lì): 1 = orizzontale dritto, 3 = orizzontale capovolto,
+// 0 / 2 = verticale. In automatico si legge il giroscopio/accelerometro
+// (BMI270) con la stessa regola della Suite.
+static uint8_t curRot = 1;
+
+static uint8_t fixedRot(uint8_t m) { return m == 2 ? 3 : (m == 3 ? 0 : 1); }
+
+static uint8_t imuRot(uint8_t current) {
+  if (!M5.Imu.isEnabled()) return current;
+  M5.Imu.update();
+  auto d = M5.Imu.getImuData();
+  float ax = d.accel.x, ay = d.accel.y;
+  if (fabsf(ax) < 0.5f && fabsf(ay) < 0.5f) return current;   // quasi in piano: resta com'e'
+  if (fabsf(ax) > fabsf(ay)) return (ax > 0) ? 3 : 1;          // orizzontale (capovolto / dritto)
+  return (ay > 0) ? 0 : 2;                                      // verticale
+}
+
+static uint8_t wantedRot() { return S.rotMode == 0 ? imuRot(curRot) : fixedRot(S.rotMode); }
+
+static void layoutRx();
 static void applyRotation() {
-  D.setRotation(S.rotation);
+  D.setRotation(curRot);
   SW = D.width(); SH = D.height();
+  layoutRx();
+}
+
+static const char *rotLabel() {
+  switch (S.rotMode) {
+    case 1: return T("Orizz.", "Landsc.");
+    case 2: return T("Orizz. 180", "Landsc. 180");
+    case 3: return T("Vert.", "Portrait");
+    default: return T("Auto", "Auto");
+  }
 }
 
 // ----------------------------------------------------------------------------
@@ -124,13 +156,23 @@ static void applyRotation() {
 // ----------------------------------------------------------------------------
 static void splashStatus(const char *msg, uint32_t col = Col::TEXT) {
   const uint32_t bg = Col::BG;   // stesso colore di fondo dell'immagine
-  D.fillRect(560, 90, SW - 580, 50, bg);
-  textAt(msg, 566, 115, &fonts::FreeSans12pt7b, col, bg, textdatum_t::middle_left);
+  if (SW > SH) {
+    D.fillRect(560, 90, SW - 580, 50, bg);
+    textAt(msg, 566, 115, &fonts::FreeSans12pt7b, col, bg, textdatum_t::middle_left);
+  } else {   // verticale: l'immagine e' ridotta in alto, il messaggio sotto
+    D.fillRect(0, 560, SW, 60, bg);
+    textAt(msg, SW / 2, 590, &fonts::FreeSans12pt7b, col, bg, textdatum_t::middle_center);
+  }
 }
 
 static void drawSplash() {
-  D.drawJpg(kSplashJpg, kSplashJpgLen, 0, 0);
-  textAt("v" APP_VERSION, SW - 20, 20, &fonts::FreeSans9pt7b, Col::DIM, Col::BG, textdatum_t::top_right);
+  D.fillScreen(Col::BG);
+  if (SW > SH) D.drawJpg(kSplashJpg, kSplashJpgLen, 0, 0);
+  else D.drawJpg(kSplashJpg, kSplashJpgLen, 0, 120, SW, 405, 0, 0, (float)SW / 1280.0f, 0.0f);
+  // versione e data/ora di compilazione (si aggiornano da sole a ogni build)
+  char ver[64]; snprintf(ver, sizeof(ver), "v%s  -  build %s %.5s", APP_VERSION, BUILD_DATE, BUILD_TIME);
+  if (SW > SH) textAt(ver, SW - 20, SH - 14, &fonts::FreeSansBold12pt7b, Col::FREQ, Col::BG, textdatum_t::bottom_right);
+  else textAt(ver, SW / 2, 650, &fonts::FreeSansBold12pt7b, Col::FREQ, Col::BG, textdatum_t::middle_center);
 }
 
 // Prova le reti note e visibili, dalla piu' forte. Note = quelle salvate da
@@ -186,6 +228,7 @@ static void drawKeypadText() {
 }
 
 static void drawKeypad() {
+  applyRotation();
   D.fillScreen(Col::BG);
   btnReset();
   textAt(kpTitle, 40, 40, &fonts::FreeSansBold18pt7b, Col::ACCENT2, Col::BG, textdatum_t::middle_left);
@@ -193,6 +236,7 @@ static void drawKeypad() {
   int top = 200;
   if (kpNumeric) {
     int kw = 150, kh = 100, gap = 12, x0 = (SW - (3 * kw + 2 * gap)) / 2 - 150;
+    if (SH > SW) x0 = 20;   // verticale: tasti a sinistra, comandi a destra
     for (int r = 0; r < 4; r++) {
       const char *row = KP_ROWS_NUM[r];
       for (int c = 0; row[c]; c++) {
@@ -200,12 +244,14 @@ static void drawKeypad() {
         button(B_KEY0 + row[c], x0 + c * (kw + gap), top + r * (kh + gap), kw, kh, l, false, &fonts::FreeSansBold24pt7b);
       }
     }
-    int xr = x0 + 3 * (kw + gap) + 40;
-    button(B_KEY0 + 8,   xr, top,                   260, kh, T("Cancella", "Delete"));
-    button(B_KEY0 + 27,  xr, top + (kh + gap),      260, kh, T("Annulla", "Cancel"));
-    button(B_KEY0 + 13,  xr, top + 2 * (kh + gap),  260, kh * 2 + gap, "OK  (kHz)", true, &fonts::FreeSansBold18pt7b);
+    int xr = x0 + 3 * (kw + gap) + (SH > SW ? 10 : 40);
+    int wr = (SH > SW) ? SW - 20 - xr : 260;
+    button(B_KEY0 + 8,   xr, top,                   wr, kh, T("Cancella", "Delete"));
+    button(B_KEY0 + 27,  xr, top + (kh + gap),      wr, kh, T("Annulla", "Cancel"));
+    button(B_KEY0 + 13,  xr, top + 2 * (kh + gap),  wr, kh * 2 + gap, "OK  (kHz)", true, &fonts::FreeSansBold18pt7b);
   } else {
-    int kw = 112, kh = 88, gap = 8;
+    int gap = 8, kw = (SW - 40 - 9 * gap) / 10, kh = (SH > SW) ? 100 : 88;
+    if (kw > 112) kw = 112;
     const char **rows = kpLayer == 1 ? KP_ROWS_SHIFT : (kpLayer == 2 ? KP_ROWS_SYM : KP_ROWS_FULL);
     for (int r = 0; r < 4; r++) {
       const char *row = rows[r];
@@ -217,12 +263,23 @@ static void drawKeypad() {
       }
     }
     int y = top + 4 * (kh + gap) + 6, x = 20, h = 80;
-    button(B_KEY0 + 1,  x, y, 170, h, "Maiusc", kpLayer == 1);  x += 180;
-    button(B_KEY0 + 2,  x, y, 170, h, "?123", kpLayer == 2);    x += 180;
-    button(B_KEY0 + 32, x, y, 280, h, T("Spazio", "Space"));    x += 290;
-    button(B_KEY0 + 8,  x, y, 190, h, T("Cancella", "Delete")); x += 200;
-    button(B_KEY0 + 27, x, y, 190, h, T("Annulla", "Cancel"));  x += 200;
-    button(B_KEY0 + 13, x, y, SW - 20 - x, h, "OK", true, &fonts::FreeSansBold18pt7b);
+    if (SH > SW) {   // verticale: due righe di comandi
+      int w3 = (SW - 40 - 2 * 10) / 3;
+      button(B_KEY0 + 1,  x, y, w3, h, T("Maiusc", "Shift"), kpLayer == 1);
+      button(B_KEY0 + 2,  x + w3 + 10, y, w3, h, "?123", kpLayer == 2);
+      button(B_KEY0 + 32, x + 2 * (w3 + 10), y, w3, h, T("Spazio", "Space"));
+      y += h + 10;
+      button(B_KEY0 + 8,  x, y, w3, h, T("Cancella", "Delete"));
+      button(B_KEY0 + 27, x + w3 + 10, y, w3, h, T("Annulla", "Cancel"));
+      button(B_KEY0 + 13, x + 2 * (w3 + 10), y, w3, h, "OK", true, &fonts::FreeSansBold18pt7b);
+    } else {
+      button(B_KEY0 + 1,  x, y, 170, h, T("Maiusc", "Shift"), kpLayer == 1);  x += 180;
+      button(B_KEY0 + 2,  x, y, 170, h, "?123", kpLayer == 2);    x += 180;
+      button(B_KEY0 + 32, x, y, 280, h, T("Spazio", "Space"));    x += 290;
+      button(B_KEY0 + 8,  x, y, 190, h, T("Cancella", "Delete")); x += 200;
+      button(B_KEY0 + 27, x, y, 190, h, T("Annulla", "Cancel"));  x += 200;
+      button(B_KEY0 + 13, x, y, SW - 20 - x, h, "OK", true, &fonts::FreeSansBold18pt7b);
+    }
   }
 }
 
@@ -340,18 +397,42 @@ static void freqEntered(const char *s) {
 // ----------------------------------------------------------------------------
 //  Schermata RICEZIONE
 // ----------------------------------------------------------------------------
-// Geometria (1280x720 orizzontale)
+// Geometria: calcolata da layoutRx() per orizzontale (1280x720) o
+// verticale (720x1280) - v0.5.
 static const int TOP_H = 64;
-static const int SP_X = 20, SP_Y = 70, SP_W = 1130, SP_H = 200;   // spettro + waterfall
-static const int SP_SPEC_H = 80;                 // altezza del grafico dello spettro
 static const int SP_SCALE_H = 18;                // riga della scala (frequenze)
-static const int SP_WF_H = SP_H - SP_SPEC_H - SP_SCALE_H;   // righe di waterfall
-static const int FQ_Y = 278, FQ_H = 110;
-static const int FQ_X = 280, FQ_W = 720;          // area frequenza (sprite)
-static const int SM_Y = 396, SM_H = 40;           // S-meter
-static const int BAND_Y = 444, BAND_H = 62;
-static const int MODE_Y = 514, MODE_H = 62;
-static const int CW_Y = 584;
+static const int SP_W_MAX = 1240;
+static int SP_X = 20, SP_Y = 70, SP_W = 1130, SP_H = 200;   // spettro + waterfall
+static int SP_SPEC_H = 80;                       // altezza del grafico dello spettro
+static int SP_WF_H = 102;                        // righe di waterfall
+static int FQ_X = 280, FQ_Y = 278, FQ_W = 720, FQ_H = 110;   // frequenza (sprite)
+static int ARW_Y = 278, ARW_H = 110;             // frecce di sintonia
+static int SM_Y = 396, SM_H = 40;                // S-meter
+static int BAND_Y = 444, BAND_H = 62, BAND_ROWS = 1;
+static int MODE_Y = 514, MODE_H = 62, MODE2_Y = -1;   // MODE2_Y >= 0: seconda riga (verticale)
+static int CW_Y = 584;
+static bool portrait = false;
+
+static void layoutRx() {
+  portrait = SH > SW;
+  if (!portrait) {
+    SP_X = 20; SP_Y = 70; SP_W = 1130; SP_H = 200; SP_SPEC_H = 80;
+    FQ_X = 280; FQ_Y = 278; FQ_W = 720; FQ_H = 110; ARW_Y = FQ_Y; ARW_H = FQ_H;
+    SM_Y = 396; SM_H = 40;
+    BAND_Y = 444; BAND_H = 62; BAND_ROWS = 1;
+    MODE_Y = 514; MODE_H = 62; MODE2_Y = -1;
+    CW_Y = 584;
+  } else {
+    SP_X = 20; SP_Y = 70; SP_W = SW - 150; SP_H = 320; SP_SPEC_H = 110;
+    FQ_X = 20; FQ_Y = 400; FQ_W = SW - 40; FQ_H = 110;
+    ARW_Y = 518; ARW_H = 80;
+    SM_Y = 606; SM_H = 40;
+    BAND_Y = 654; BAND_H = 62; BAND_ROWS = 2;
+    MODE_Y = 794; MODE_H = 62; MODE2_Y = 864;
+    CW_Y = 938;
+  }
+  SP_WF_H = SP_H - SP_SPEC_H - SP_SCALE_H;
+}
 
 static M5Canvas freqSpr(&M5.Display);
 static bool freqSprOk = false;
@@ -359,8 +440,11 @@ static bool freqSprOk = false;
 static void drawTopBar() {
   D.fillRect(0, 0, SW, TOP_H, Col::PANEL);
   D.drawFastHLine(0, TOP_H - 1, SW, Col::BORDER);
-  textAt(rxName, 20, 18, &fonts::FreeSansBold12pt7b, Col::ACCENT, Col::PANEL, textdatum_t::middle_left);
-  button(B_ROT,  SW - 330, 8, 140, TOP_H - 16, T("Ruota", "Rotate"));
+  String nm = rxName;
+  D.setFont(&fonts::FreeSansBold12pt7b);
+  while (nm.length() > 3 && D.textWidth(nm) > SW - 380) nm.remove(nm.length() - 1);
+  textAt(nm.c_str(), 20, 18, &fonts::FreeSansBold12pt7b, Col::ACCENT, Col::PANEL, textdatum_t::middle_left);
+  button(B_ROT,  SW - 350, 8, 160, TOP_H - 16, rotLabel());
   button(B_BACK, SW - 180, 8, 160, TOP_H - 16, T("Ricevitori", "Receivers"), false, &fonts::FreeSansBold12pt7b, Col::ACCENT2);
 }
 
@@ -374,6 +458,7 @@ static void drawStatusLine() {
   else if (ks == KS_CONNECTING || ks == KS_RECEIVING) { snprintf(st, sizeof(st), T("Connessione a %s...", "Connecting to %s..."), S.lastHost.c_str()); col = Col::WARN; }
   else snprintf(st, sizeof(st), "%s", T("Non connesso", "Not connected"));
   D.fillRect(20, 34, SW - 380, 28, Col::PANEL);
+  if (portrait && strlen(st) > 34) st[34] = 0;
   textAt(st, 20, 48, &fonts::FreeSans9pt7b, col, Col::PANEL, textdatum_t::middle_left);
 }
 
@@ -440,52 +525,144 @@ static void drawSmeter(bool full) {
 }
 
 static void drawBandRow() {
-  int gap = 8, w = (SW - 40 - (N_BANDS - 1) * gap) / N_BANDS;
-  for (int b = 0; b < N_BANDS; b++)
-    button(B_BAND0 + b, 20 + b * (w + gap), BAND_Y, w, BAND_H, BANDS[b].label, b == curBand, &fonts::FreeSansBold18pt7b);
+  int perRow = (N_BANDS + BAND_ROWS - 1) / BAND_ROWS;
+  int gap = 8, w = (SW - 40 - (perRow - 1) * gap) / perRow;
+  for (int b = 0; b < N_BANDS; b++) {
+    int r = b / perRow, c = b % perRow;
+    button(B_BAND0 + b, 20 + c * (w + gap), BAND_Y + r * (BAND_H + 8), w, BAND_H, BANDS[b].label, b == curBand, &fonts::FreeSansBold18pt7b);
+  }
 }
 
 static void drawModeRow() {
-  int x = 20, w = 120, gap = 10;
+  int gap = 10;
+  int x = 20, w = portrait ? (SW - 40 - 3 * gap) / 4 : 120;
   for (int m = 0; m < M_COUNT; m++) {
     button(B_MODE0 + m, x, MODE_Y, w, MODE_H, MODE_LABEL[m], m == mode, &fonts::FreeSansBold18pt7b);
     x += w + gap;
   }
-  button(B_AUTO, x, MODE_Y, 130, MODE_H, "AUTO", S.autoMode, &fonts::FreeSansBold12pt7b, S.autoMode ? Col::OK : Col::DIM);
-  x += 130 + gap;
+  int y2 = MODE_Y;
+  if (portrait) { x = 20; y2 = MODE2_Y; }
+  int wAuto = portrait ? 120 : 130, wFil = portrait ? 190 : 200, wV = portrait ? 90 : 100, wVal = portrait ? 110 : 150;
+  button(B_AUTO, x, y2, wAuto, MODE_H, "AUTO", S.autoMode, &fonts::FreeSansBold12pt7b, S.autoMode ? Col::OK : Col::DIM);
+  x += wAuto + gap;
   char f[24];
   int bw = currentBw();
   if (bw >= 1000) snprintf(f, sizeof(f), T("Filtro %.1fk", "Filter %.1fk"), bw / 1000.0f); else snprintf(f, sizeof(f), T("Filtro %d", "Filter %d"), bw);
-  button(B_FILTER, x, MODE_Y, 200, MODE_H, f);
-  x += 200 + gap;
-  // volume
-  int vx = SW - 20 - 100 - 150 - 100 - 2 * gap;
-  button(B_VOL_DN, vx, MODE_Y, 100, MODE_H, "Vol -");
+  button(B_FILTER, x, y2, wFil, MODE_H, f);
+  // volume, allineato a destra
+  int vx = SW - 20 - wV - wVal - wV - 2 * gap;
+  button(B_VOL_DN, vx, y2, wV, MODE_H, "Vol -");
   char v[16]; snprintf(v, sizeof(v), "%d%%", S.volume * 100 / 255);
-  D.fillRect(vx + 100 + gap, MODE_Y, 150, MODE_H, Col::BG);
-  textAt(v, vx + 100 + gap + 75, MODE_Y + MODE_H / 2, &fonts::FreeSansBold18pt7b, Col::TEXT, Col::BG, textdatum_t::middle_center);
-  button(B_VOL_UP, vx + 100 + gap + 150 + gap, MODE_Y, 100, MODE_H, "Vol +");
+  D.fillRect(vx + wV + gap, y2, wVal, MODE_H, Col::BG);
+  textAt(v, vx + wV + gap + wVal / 2, y2 + MODE_H / 2, &fonts::FreeSansBold18pt7b, Col::TEXT, Col::BG, textdatum_t::middle_center);
+  button(B_VOL_UP, vx + wV + gap + wVal + gap, y2, wV, MODE_H, "Vol +");
 }
 
-// --- pannello decoder CW ---
-#define CW_LINES 2
-#define CW_COLS 84
-static char cwLines[CW_LINES][CW_COLS + 1];
+// --- pannello decoder CW (v0.5: righe variabili ed evidenza come CW Assist) ---
+#define CW_MAXLINES 12
+#define CW_MAXCOLS 90
+static char cwLines[CW_MAXLINES][CW_MAXCOLS + 1];   // l'ultima e' la riga in corso
 static int cwCol = 0;
-static const int CW_TXT_Y = CW_Y + 56, CW_LINE_H = 30;
+static int cwVis = 2, cwCols = 84;                   // righe visibili e caratteri per riga
+static const int CW_LINE_H = 30;
+static int cwTxtY() { return CW_Y + 56; }
 
 static void cwClear() { memset(cwLines, 0, sizeof(cwLines)); cwCol = 0; }
 
-static void drawCwLine(int i) {
-  int y = CW_TXT_Y + i * CW_LINE_H;
+static void cwLayout() {
+  int avail = SH - 10 - cwTxtY() - 8;
+  cwVis = avail / CW_LINE_H;
+  if (cwVis < 1) cwVis = 1;
+  if (cwVis > CW_MAXLINES) cwVis = CW_MAXLINES;
+  D.setFont(&fonts::FreeMonoBold12pt7b); D.setTextSize(1);
+  int cw = D.textWidth("M"); if (cw <= 0) cw = 14;
+  int cols = (SW - 70) / cw;
+  if (cols > CW_MAXCOLS) cols = CW_MAXCOLS;
+  if (cols != cwCols) { cwCols = cols; cwClear(); }
+}
+
+// --- riconoscimento parole (PORTATO da cw_smart.h di CW Assist, OLR Suite Tab5) ---
+static bool cwIsLocator(const char *w, int n) {
+  if (n != 4 && n != 6) return false;
+  if (w[0] < 'A' || w[0] > 'R' || w[1] < 'A' || w[1] > 'R' || !isdigit((unsigned char)w[2]) || !isdigit((unsigned char)w[3])) return false;
+  if (n == 6 && (w[4] < 'A' || w[4] > 'X' || w[5] < 'A' || w[5] > 'X')) return false;
+  return true;
+}
+static bool cwIsCallsign(const char *w, int n) {
+  if (n < 3 || n > 12 || cwIsLocator(w, n)) return false;
+  // con "/" si guarda la parte piu' lunga (es. IU1OLR/P, EA8/IU1OLR)
+  int bs = 0, bl = 0, st = 0;
+  for (int i = 0; i <= n; i++) if (i == n || w[i] == '/') { if (i - st > bl) { bl = i - st; bs = st; } st = i + 1; }
+  const char *b = w + bs; int len = bl;
+  if (len < 3 || len > 8) return false;
+  int ld = -1, digits = 0;
+  for (int i = 0; i < len; i++) {
+    if (!isalnum((unsigned char)b[i])) return false;
+    if (isdigit((unsigned char)b[i])) { ld = i; digits++; }
+  }
+  if (ld < 1 || digits > 2) return false;
+  int suf = len - ld - 1;
+  if (suf < 1 || suf > 4) return false;
+  for (int i = ld + 1; i < len; i++) if (!isalpha((unsigned char)b[i])) return false;
+  int letters = 0;
+  for (int i = 0; i < ld; i++) if (isalpha((unsigned char)b[i])) letters++;
+  return letters > 0 && ld <= 3;
+}
+static bool cwIsRst(const char *w, int n) {
+  if (n != 3 || w[0] < '1' || w[0] > '5') return false;
+  for (int i = 1; i < 3; i++) if (!isdigit((unsigned char)w[i]) && w[i] != 'N') return false;
+  return true;
+}
+static bool cwWordIs(const char *w, int n, const char *const *list) {
+  for (int i = 0; list[i]; i++) if ((int)strlen(list[i]) == n && !strncmp(w, list[i], n)) return true;
+  return false;
+}
+static const char *const CW_KEYWORDS[] = { "CQ", "DE", "K", "KN", "BK", "TU", "73", "88", "QRZ", "QRL", "QSL", "QRS", "QRQ", "AGN",
+                                            "PSE", "TNX", "FB", "R", "RR", "SK", "AR", "UR", "ES", "POTA", "SOTA", "TEST", "DX", "GM", "GA", "GE", "HI", nullptr };
+static const char *const CW_INFO[] = { "NAME", "NM", "OP", "QTH", "RIG", "ANT", "WX", "PWR", "TEMP", "AGE", nullptr };
+
+static uint32_t cwWordColor(const char *w, int n, bool afterInfo) {
+  if (w[0] == '<') return Col::WARN;                                     // prosegni <AR> <SK> <KN> <BT>
+  if (S.callsign.length() && n >= (int)S.callsign.length() && strstr(String(w).substring(0, n).c_str(), S.callsign.c_str()))
+    return Col::ACCENT2;                                                 // il mio nominativo
+  if (cwIsRst(w, n)) return Col::OK;                                     // rapporto RST
+  if (cwWordIs(w, n, CW_INFO)) return (uint32_t)0xC58BFF;                // NAME / QTH / OP ...
+  if (afterInfo) return (uint32_t)0xE0C3FF;                              // ... e la parola che segue
+  if (cwWordIs(w, n, CW_KEYWORDS)) return Col::WARN;                     // CQ DE K TU 73 ...
+  if (cwIsCallsign(w, n)) return Col::ACCENT;                            // nominativi
+  for (int i = 0; i < n; i++) if (w[i] == '*' || w[i] == '#') return Col::DIM;   // caratteri non riconosciuti
+  return Col::TEXT;
+}
+
+static void drawCwLine(int vi) {   // vi = riga visibile 0..cwVis-1
+  int li = CW_MAXLINES - cwVis + vi;
+  int y = cwTxtY() + vi * CW_LINE_H;
   D.fillRect(30, y, SW - 60, CW_LINE_H, Col::PANEL);
-  textAt(cwLines[i], 34, y + 2, &fonts::FreeMonoBold12pt7b, i == CW_LINES - 1 ? Col::TEXT : Col::DIM, Col::PANEL);
+  const char *line = cwLines[li];
+  D.setFont(&fonts::FreeMonoBold12pt7b); D.setTextSize(1); D.setTextDatum(textdatum_t::top_left);
+  int cw = D.textWidth("M"); if (cw <= 0) cw = 14;
+  bool old = vi < cwVis - 1;
+  bool afterInfo = false;
+  int i = 0, len = strlen(line);
+  while (i < len) {
+    if (line[i] == ' ') { i++; continue; }
+    int j = i; while (j < len && line[j] != ' ') j++;
+    uint32_t col = cwWordColor(line + i, j - i, afterInfo);
+    afterInfo = cwWordIs(line + i, j - i, CW_INFO);
+    char word[CW_MAXCOLS + 1]; memcpy(word, line + i, j - i); word[j - i] = 0;
+    if (old && col == Col::TEXT) col = Col::DIM;   // le righe vecchie un po' piu' spente
+    D.setTextColor(col, Col::PANEL);
+    D.drawString(word, 34 + i * cw, y + 2);
+    i = j;
+  }
 }
 
 static void drawCwHeader() {
-  D.fillRect(30, CW_Y + 8, SW - 380, 44, Col::PANEL);
+  int wHdr = SW - 380;
+  D.fillRect(30, CW_Y + 8, wHdr, 44, Col::PANEL);
   if (mode != M_CW) {
-    textAt(T("Decoder CW: si attiva in modo CW", "CW decoder: switch to CW mode"), 34, CW_Y + 30, &fonts::FreeSans12pt7b, Col::DIM, Col::PANEL, textdatum_t::middle_left);
+    textAt(portrait ? T("Decoder: modo CW", "Decoder: CW mode") : T("Decoder CW: si attiva in modo CW", "CW decoder: switch to CW mode"),
+           34, CW_Y + 30, &fonts::FreeSans12pt7b, Col::DIM, Col::PANEL, textdatum_t::middle_left);
     return;
   }
   if (!S.cwDecoder) {
@@ -493,7 +670,8 @@ static void drawCwHeader() {
     return;
   }
   char h[96];
-  snprintf(h, sizeof(h), T("CW  %2.0f WPM   tono %3.0f Hz   SNR %2.0f dB", "CW  %2.0f WPM   tone %3.0f Hz   SNR %2.0f dB"), (float)kiwiCwWpm, (float)kiwiCwTone, (float)kiwiCwSnr);
+  if (portrait) snprintf(h, sizeof(h), "%2.0f WPM  %3.0f Hz", (float)kiwiCwWpm, (float)kiwiCwTone);
+  else snprintf(h, sizeof(h), T("CW  %2.0f WPM   tono %3.0f Hz   SNR %2.0f dB", "CW  %2.0f WPM   tone %3.0f Hz   SNR %2.0f dB"), (float)kiwiCwWpm, (float)kiwiCwTone, (float)kiwiCwSnr);
   D.fillCircle(46, CW_Y + 30, 10, kiwiCwKey ? Col::OK : Col::PANEL2);
   textAt(h, 70, CW_Y + 30, &fonts::FreeSans12pt7b, Col::ACCENT, Col::PANEL, textdatum_t::middle_left);
 }
@@ -505,34 +683,46 @@ static void drawCwPanel(bool full) {
     button(B_CWDEC, SW - 340, CW_Y + 8, 170, 44, S.cwDecoder ? "Decoder ON" : "Decoder OFF", S.cwDecoder,
            &fonts::FreeSansBold12pt7b, S.cwDecoder ? Col::OK : Col::DIM);
     button(B_CWCLR, SW - 160, CW_Y + 8, 130, 44, T("Pulisci", "Clear"));
-    for (int i = 0; i < CW_LINES; i++) drawCwLine(i);
+    for (int i = 0; i < cwVis; i++) drawCwLine(i);
   }
   drawCwHeader();
 }
 
-static void cwAppend(const char *s, int n) {
-  bool scrolled = false;
-  for (int i = 0; i < n; i++) {
-    char c = s[i];
-    if (c == '\n' || cwCol >= CW_COLS) {
-      for (int l = 0; l < CW_LINES - 1; l++) memcpy(cwLines[l], cwLines[l + 1], CW_COLS + 1);
-      memset(cwLines[CW_LINES - 1], 0, CW_COLS + 1);
-      cwCol = 0; scrolled = true;
-      if (c == '\n') continue;
-    }
-    if (cwCol == 0 && c == ' ') continue;
-    cwLines[CW_LINES - 1][cwCol++] = c;
-  }
-  if (screen != SCR_RX) return;
-  if (scrolled) for (int l = 0; l < CW_LINES; l++) drawCwLine(l);
-  else drawCwLine(CW_LINES - 1);
+static void cwNewLine() {
+  for (int l = 0; l < CW_MAXLINES - 1; l++) memcpy(cwLines[l], cwLines[l + 1], CW_MAXCOLS + 1);
+  memset(cwLines[CW_MAXLINES - 1], 0, CW_MAXCOLS + 1);
+  cwCol = 0;
 }
 
+// Aggiunge testo decodificato; a capo sulle parole (un nominativo non viene
+// spezzato a meta' tra due righe).
+static void cwAppend(const char *s, int n) {
+  bool scrolled = false;
+  char *cur = cwLines[CW_MAXLINES - 1];
+  for (int i = 0; i < n; i++) {
+    char c = s[i];
+    if (c == '\n') { cwNewLine(); scrolled = true; continue; }
+    if (cwCol == 0 && c == ' ') continue;
+    if (cwCol >= cwCols) {
+      int sp = -1;
+      for (int k = cwCol - 1; k > 0; k--) if (cur[k] == ' ') { sp = k; break; }
+      char tail[CW_MAXCOLS + 1] = "";
+      if (sp > 0 && c != ' ') { strlcpy(tail, cur + sp + 1, sizeof(tail)); cur[sp] = 0; }
+      cwNewLine(); scrolled = true;
+      strlcpy(cur, tail, CW_MAXCOLS + 1); cwCol = strlen(cur);
+      if (c == ' ') continue;
+    }
+    cur[cwCol++] = c; cur[cwCol] = 0;
+  }
+  if (screen != SCR_RX) return;
+  if (scrolled) for (int l = 0; l < cwVis; l++) drawCwLine(l);
+  else { drawCwLine(cwVis - 1); if (cwVis > 1) drawCwLine(cwVis - 2); }
+}
 
 // --- spettro -------------------------------------------------------------------
 static M5Canvas specSpr(&M5.Display);
 static bool specSprOk = false;
-static float specAvg[SP_W];
+static float specAvg[SP_W_MAX];
 static uint32_t specSeqDrawn = 0;
 static const float SP_DB_MIN = -125.0f, SP_DB_MAX = -35.0f;
 
@@ -669,9 +859,22 @@ static void spectrumTap(int x) {
 }
 
 static void drawZoomButtons() {
-  int x = SP_X + SP_W + 10, w = SW - 20 - x;
-  button(B_ZOOM_IN,  x, SP_Y,       w, 94, "+", false, &fonts::FreeSansBold24pt7b);
-  button(B_ZOOM_OUT, x, SP_Y + 106, w, 94, "-", false, &fonts::FreeSansBold24pt7b);
+  int x = SP_X + SP_W + 10, w = SW - 20 - x, h = (SP_H - 12) / 2;
+  button(B_ZOOM_IN,  x, SP_Y,          w, h, "+", false, &fonts::FreeSansBold24pt7b);
+  button(B_ZOOM_OUT, x, SP_Y + h + 12, w, h, "-", false, &fonts::FreeSansBold24pt7b);
+}
+
+// Sprite di frequenza, spettro e waterfall con le dimensioni del verso attuale
+static int sprW = -1, sprH = -1;
+static void ensureSprites() {
+  if (sprW == SP_W && sprH == SP_H && freqSpr.width() == FQ_W) return;
+  freqSpr.deleteSprite(); specSpr.deleteSprite(); wfSpr.deleteSprite();
+  freqSprOk = freqSpr.createSprite(FQ_W, FQ_H) != nullptr;
+  specSprOk = specSpr.createSprite(SP_W, SP_H) != nullptr;
+  wfSprOk = wfSpr.createSprite(SP_W, SP_WF_H) != nullptr;
+  if (wfSprOk) wfSpr.fillSprite(TFT_BLACK);
+  wfRowCf = -1;
+  sprW = SP_W; sprH = SP_H;
 }
 
 static void drawRx() {
@@ -681,10 +884,20 @@ static void drawRx() {
   drawTopBar();
   drawStatusLine();
   // frecce di sintonia ai lati della frequenza
-  button(B_DOWN_BIG, 20,   FQ_Y, 120, FQ_H, "<<", false, &fonts::FreeSansBold24pt7b);
-  button(B_DOWN,     150,  FQ_Y, 120, FQ_H, "<",  false, &fonts::FreeSansBold24pt7b);
-  button(B_UP,       1010, FQ_Y, 120, FQ_H, ">",  false, &fonts::FreeSansBold24pt7b);
-  button(B_UP_BIG,   1140, FQ_Y, 120, FQ_H, ">>", false, &fonts::FreeSansBold24pt7b);
+  ensureSprites();
+  cwLayout();
+  if (!portrait) {
+    button(B_DOWN_BIG, 20,   ARW_Y, 120, ARW_H, "<<", false, &fonts::FreeSansBold24pt7b);
+    button(B_DOWN,     150,  ARW_Y, 120, ARW_H, "<",  false, &fonts::FreeSansBold24pt7b);
+    button(B_UP,       1010, ARW_Y, 120, ARW_H, ">",  false, &fonts::FreeSansBold24pt7b);
+    button(B_UP_BIG,   1140, ARW_Y, 120, ARW_H, ">>", false, &fonts::FreeSansBold24pt7b);
+  } else {   // in verticale le frecce stanno sotto la frequenza
+    int gap = 10, w = (SW - 40 - 3 * gap) / 4;
+    button(B_DOWN_BIG, 20,                 ARW_Y, w, ARW_H, "<<", false, &fonts::FreeSansBold24pt7b);
+    button(B_DOWN,     20 + (w + gap),     ARW_Y, w, ARW_H, "<",  false, &fonts::FreeSansBold24pt7b);
+    button(B_UP,       20 + 2 * (w + gap), ARW_Y, w, ARW_H, ">",  false, &fonts::FreeSansBold24pt7b);
+    button(B_UP_BIG,   20 + 3 * (w + gap), ARW_Y, w, ARW_H, ">>", false, &fonts::FreeSansBold24pt7b);
+  }
   btnAdd(FQ_X, FQ_Y, FQ_W, FQ_H, B_FREQ);
   btnAdd(SP_X, SP_Y, SP_W, SP_H, B_SPEC);
   drawZoomButtons();
@@ -722,7 +935,11 @@ static void rxTouch(const TouchDetail &t) {
     }
     switch (id) {
       case B_BACK: kiwiRequestDisconnect(); settingsSave(); settingsDirty = false; screen = SCR_LIST; drawList(); break;
-      case B_ROT: S.rotation = (S.rotation == 1) ? 3 : 1; markDirty(); drawRx(); break;
+      case B_ROT:
+        S.rotMode = (S.rotMode + 1) % 4; markDirty();
+        curRot = wantedRot();
+        drawRx();
+        break;
       case B_DOWN: tuneSteps(-1); break;
       case B_UP: tuneSteps(1); break;
       case B_DOWN_BIG: tuneSteps(-10); break;
@@ -800,7 +1017,7 @@ static int16_t *tabIdx = nullptr;   // indici in pub[] della scheda attuale
 static float *tabDist = nullptr;
 static int tabCount = 0;
 static int listPage = 0;
-static const int LIST_ROWS = 7;
+static int LIST_ROWS = 7;   // righe per pagina: 7 in orizzontale, di piu' in verticale
 static bool listDownloaded = false;   // elenco gia' scaricato in questa sessione
 static float myLat = NAN, myLon = NAN;
 
@@ -873,27 +1090,54 @@ static void drawList() {
   char w[80];
   if (WiFi.status() == WL_CONNECTED) snprintf(w, sizeof(w), "WiFi %s  %d dBm", WiFi.SSID().c_str(), (int)WiFi.RSSI());
   else snprintf(w, sizeof(w), "%s", T("WiFi non connesso", "WiFi not connected"));
-  textAt(w, SW - 20, TOP_H / 2, &fonts::FreeSans12pt7b, WiFi.status() == WL_CONNECTED ? Col::OK : Col::ERR, Col::PANEL, textdatum_t::middle_right);
+  bool port = SH > SW;
+  if (!port) textAt(w, SW - 20, TOP_H / 2, &fonts::FreeSans12pt7b, WiFi.status() == WL_CONNECTED ? Col::OK : Col::ERR, Col::PANEL, textdatum_t::middle_right);
 
-  // colonna sinistra: ultimo usato, schede (2 colonne), manuale, aggiorna
-  int y = TOP_H + 12;
-  if (S.lastHost.length()) {
-    button(B_LIST_LAST, 20, y, 310, 66, T("Riprendi ultimo", "Resume last"), true, &fonts::FreeSansBold12pt7b, Col::OK);
-    char l[96]; snprintf(l, sizeof(l), "%s", S.lastName.length() ? S.lastName.c_str() : S.lastHost.c_str());
-    D.setFont(&fonts::FreeSans9pt7b);
-    textAt(l, 20, y + 72, &fonts::FreeSans9pt7b, Col::DIM, Col::BG);
-    y += 100;
+  int x, rw, ry, rh = 76;
+  if (!port) {
+    // colonna sinistra: ultimo usato, schede (2 colonne), manuale, aggiorna
+    int y = TOP_H + 12;
+    if (S.lastHost.length()) {
+      button(B_LIST_LAST, 20, y, 310, 66, T("Riprendi ultimo", "Resume last"), true, &fonts::FreeSansBold12pt7b, Col::OK);
+      char l[96]; snprintf(l, sizeof(l), "%s", S.lastName.length() ? S.lastName.c_str() : S.lastHost.c_str());
+      textAt(l, 20, y + 72, &fonts::FreeSans9pt7b, Col::DIM, Col::BG);
+      y += 100;
+    }
+    for (int t = 0; t < N_TABS; t++) {
+      int col = t % 2, row = t / 2;
+      button(B_LIST_TAB0 + t, 20 + col * 160, y + row * 64, 150, 56, T(TAB_IT_L[t], TAB_EN_L[t]), listTab == t);
+    }
+    y += ((N_TABS + 1) / 2) * 64 + 6;
+    button(B_LIST_MANUAL, 20, y, 150, 56, T("Manuale", "Manual"), false, &fonts::FreeSansBold12pt7b, Col::ACCENT2);
+    button(B_LIST_REFRESH, 180, y, 150, 56, T("Aggiorna", "Refresh"), false, &fonts::FreeSansBold12pt7b, Col::ACCENT);
+    x = 350; rw = SW - x - 150; ry = TOP_H + 12;
+    LIST_ROWS = 7;
+  } else {
+    // verticale: stato WiFi, ultimo usato e schede in alto (3 colonne), elenco sotto
+    int y = TOP_H + 10;
+    textAt(w, 20, y + 12, &fonts::FreeSans12pt7b, WiFi.status() == WL_CONNECTED ? Col::OK : Col::ERR, Col::BG, textdatum_t::middle_left);
+    y += 34;
+    if (S.lastHost.length()) {
+      char l[96]; snprintf(l, sizeof(l), "%s: %s", T("Riprendi", "Resume"), S.lastName.length() ? S.lastName.c_str() : S.lastHost.c_str());
+      String ls = l; D.setFont(&fonts::FreeSansBold12pt7b);
+      while (ls.length() > 3 && D.textWidth(ls) > SW - 70) ls.remove(ls.length() - 1);
+      button(B_LIST_LAST, 20, y, SW - 40, 64, ls.c_str(), true, &fonts::FreeSansBold12pt7b, Col::OK);
+      y += 74;
+    }
+    int tw = (SW - 40 - 2 * 10) / 3;
+    for (int t = 0; t < N_TABS; t++) {
+      int col = t % 3, row = t / 3;
+      button(B_LIST_TAB0 + t, 20 + col * (tw + 10), y + row * 64, tw, 56, T(TAB_IT_L[t], TAB_EN_L[t]), listTab == t);
+    }
+    y += ((N_TABS + 2) / 3) * 64;
+    int hw = (SW - 50) / 2;
+    button(B_LIST_MANUAL, 20, y, hw, 56, T("Manuale", "Manual"), false, &fonts::FreeSansBold12pt7b, Col::ACCENT2);
+    button(B_LIST_REFRESH, 30 + hw, y, hw, 56, T("Aggiorna", "Refresh"), false, &fonts::FreeSansBold12pt7b, Col::ACCENT);
+    y += 70;
+    x = 20; rw = SW - 40 - 130; ry = y;
+    LIST_ROWS = (SH - ry - 32 - 10) / (rh + 6);
+    if (LIST_ROWS < 3) LIST_ROWS = 3;
   }
-  for (int t = 0; t < N_TABS; t++) {
-    int col = t % 2, row = t / 2;
-    button(B_LIST_TAB0 + t, 20 + col * 160, y + row * 64, 150, 56, T(TAB_IT_L[t], TAB_EN_L[t]), listTab == t);
-  }
-  y += ((N_TABS + 1) / 2) * 64 + 6;
-  button(B_LIST_MANUAL, 20, y, 150, 56, T("Manuale", "Manual"), false, &fonts::FreeSansBold12pt7b, Col::ACCENT2);
-  button(B_LIST_REFRESH, 180, y, 150, 56, T("Aggiorna", "Refresh"), false, &fonts::FreeSansBold12pt7b, Col::ACCENT);
-
-  // colonna destra
-  int x = 350, rw = SW - x - 150, rh = 76, ry = TOP_H + 12;
   int count;
   if (listTab == TAB_FAV) count = S.favCount;
   else count = tabCount;
@@ -931,7 +1175,7 @@ static void drawList() {
     D.drawRoundRect(x, yy, wRow, rh, 10, Col::BORDER);
     D.setFont(&fonts::FreeSansBold12pt7b);
     String nm = name;
-    while (nm.length() > 3 && D.textWidth(nm) > wRow - 200) nm.remove(nm.length() - 1);
+    while (nm.length() > 3 && D.textWidth(nm) > wRow - (port ? 150 : 200)) nm.remove(nm.length() - 1);
     textAt(nm.c_str(), x + 16, yy + 24, &fonts::FreeSansBold12pt7b, full ? Col::DIM : Col::TEXT, Col::PANEL2, textdatum_t::middle_left);
     char hp[120];
     if (loc[0]) snprintf(hp, sizeof(hp), "%s:%u  -  %s", host, port, loc); else snprintf(hp, sizeof(hp), "%s:%u", host, port);
@@ -941,10 +1185,11 @@ static void drawList() {
     textAt(hs.c_str(), x + 16, yy + 56, &fonts::FreeSans9pt7b, Col::DIM, Col::PANEL2, textdatum_t::middle_left);
     if (inf[0]) textAt(inf, x + wRow - 16, yy + 24, &fonts::FreeSans12pt7b, full ? Col::ERR : Col::OK, Col::PANEL2, textdatum_t::middle_right);
     btnAdd(x, yy, wRow, rh, B_LIST_ROW0 + (i - first));
-    if (listTab == TAB_FAV) button(B_LIST_DEL0 + i, x + wRow + 8, yy, 112, rh, T("Togli", "Remove"), false, &fonts::FreeSansBold12pt7b, Col::ERR);
+    if (listTab == TAB_FAV) button(B_LIST_DEL0 + i, x + wRow + 8, yy, port ? 100 : 112, rh, T("Togli", "Remove"), false, &fonts::FreeSansBold12pt7b, Col::ERR);
   }
   if (pages > 1) {
     int bx = SW - 130;
+    if (listTab == TAB_FAV && port) bx = SW - 130;   // in verticale i preferiti hanno gia' "Togli" a destra: frecce sotto l'elenco
     button(B_LIST_UP, bx, ry, 110, 150, "^", listPage > 0, &fonts::FreeSansBold24pt7b);
     button(B_LIST_DN, bx, ry + 170, 110, 150, "v", listPage + 1 < pages, &fonts::FreeSansBold24pt7b);
     char pg[16]; snprintf(pg, sizeof(pg), "%d/%d", listPage + 1, pages);
@@ -1012,7 +1257,7 @@ static ScanNet scanNets[MAX_SCAN];
 static int scanCount = 0;
 static bool scanning = false;
 static int scanPage = 0;
-static const int WIFI_ROWS = 6;
+static int WIFI_ROWS = 6;
 static String wifiPendingSsid;
 static char wifiMsg[96] = "";
 static uint32_t wifiMsgCol = 0x7E8A93;
@@ -1060,7 +1305,8 @@ static void drawWifi() {
   D.fillScreen(Col::BG);
   btnReset();
   D.fillRect(0, 0, SW, TOP_H, Col::PANEL);
-  textAt(T("Configurazione WiFi", "WiFi setup"), 20, TOP_H / 2, &fonts::FreeSansBold18pt7b, Col::ACCENT2, Col::PANEL, textdatum_t::middle_left);
+  bool port = SH > SW;
+  textAt(port ? "WiFi" : T("Configurazione WiFi", "WiFi setup"), 20, TOP_H / 2, &fonts::FreeSansBold18pt7b, Col::ACCENT2, Col::PANEL, textdatum_t::middle_left);
   button(B_WIFI_SCAN, SW - 400, 8, 200, TOP_H - 16, T("Cerca reti", "Scan"), scanning);
   button(B_WIFI_BACK, SW - 190, 8, 170, TOP_H - 16, T("< Indietro", "< Back"), true, &fonts::FreeSansBold12pt7b, Col::OK);
 
@@ -1087,11 +1333,12 @@ static void drawWifi() {
   if (!saved) textAt(T("nessuna", "none"), 20, y + 10, &fonts::FreeSans12pt7b, Col::DIM, Col::BG);
   bool suiteAny = false;
   for (int i = 0; i < MAX_WIFI; i++) if (S.wifi[i].ssid.length()) suiteAny = true;
-  if (suiteAny) textAt(T("+ reti della OLR Suite (SD)", "+ OLR Suite networks (SD)"), 20, SH - 40, &fonts::FreeSans9pt7b, Col::DIM, Col::BG);
+  if (suiteAny) textAt(T("+ reti della OLR Suite (SD)", "+ OLR Suite networks (SD)"), port ? 460 : 20, port ? TOP_H + 100 : SH - 40, &fonts::FreeSans9pt7b, Col::DIM, Col::BG);
 
-  // colonna destra: reti trovate
+  // reti trovate: colonna destra in orizzontale, sotto le salvate in verticale
   int x = 470, w = SW - x - 20, rh = 76;
-  y = TOP_H + 100;
+  if (port) { x = 20; w = SW - 40; y += saved ? 16 : 50; WIFI_ROWS = (SH - y - 36 - 20) / (rh + 8); if (WIFI_ROWS < 3) WIFI_ROWS = 3; }
+  else { y = TOP_H + 100; WIFI_ROWS = 6; }
   textAt(T("Reti trovate: tocca per collegarti", "Networks found: tap to connect"), x, y, &fonts::FreeSansBold12pt7b, Col::DIM, Col::BG);
   y += 36;
   if (scanning) { textAt(T("Ricerca in corso...", "Scanning..."), x, y + 20, &fonts::FreeSans12pt7b, Col::WARN, Col::BG); return; }
@@ -1213,27 +1460,21 @@ void setup() {
   Serial.println("TABSdr " APP_VERSION);
 
   settingsLoad();
-  // Schermata d'avvio girata di 180 gradi rispetto all'interfaccia (richiesta
-  // dopo la prova sul Tab5). Le schermate successive richiamano applyRotation()
-  // e tornano nel verso normale scelto con "Ruota".
-  D.setRotation((S.rotation + 2) % 4);
-  SW = D.width(); SH = D.height();
+  // Schermata d'avvio nello stesso verso dell'interfaccia: in automatico
+  // segue il giroscopio (con la tastiera agganciata il Tab5 sta in
+  // orizzontale e l'avvio esce dritto). Qualche lettura per stabilizzarsi.
+  curRot = (S.rotMode == 0) ? 1 : fixedRot(S.rotMode);
+  if (S.rotMode == 0) for (int i = 0; i < 5; i++) { curRot = imuRot(curRot); delay(20); }
+  applyRotation();
   drawSplash();
   if (!S.sdOk) splashStatus(T("SD non trovata: impostazioni di default", "No SD card: default settings"), Col::ERR);
   if (pubLoadCache() == 0) pubLoadBuiltin();   // elenco dell'ultima volta, o quello di scorta
   delay(600);
 
-  freqSpr.setColorDepth(16);
-  freqSpr.setPsram(true);
-  freqSprOk = freqSpr.createSprite(FQ_W, FQ_H) != nullptr;
-  specSpr.setColorDepth(16);
-  specSpr.setPsram(true);
-  specSprOk = specSpr.createSprite(SP_W, SP_H) != nullptr;
-  wfSpr.setColorDepth(16);
-  wfSpr.setPsram(true);
-  wfSprOk = wfSpr.createSprite(SP_W, SP_WF_H) != nullptr;
-  if (wfSprOk) wfSpr.fillSprite(TFT_BLACK);
-  wfInitLut();
+  freqSpr.setColorDepth(16); freqSpr.setPsram(true);
+  specSpr.setColorDepth(16); specSpr.setPsram(true);
+  wfSpr.setColorDepth(16);   wfSpr.setPsram(true);
+  wfInitLut();   // gli sprite si creano in drawRx() (ensureSprites), con le misure del verso attuale
 
   M5.Speaker.begin();
   M5.Speaker.setVolume(S.volume);
@@ -1280,6 +1521,17 @@ void loop() {
   while (touchQ && guard++ < 32 && xQueueReceive(touchQ, &t, 0) == pdTRUE) dispatchTouch(t);
 
   uint32_t now = millis();
+  // rotazione automatica: si cambia verso solo se la nuova posizione resta
+  // stabile per circa mezzo secondo (non sfarfalla mentre si maneggia)
+  static uint32_t lastImu = 0;
+  static uint8_t pendRot = 255; static int pendCnt = 0;
+  if (S.rotMode == 0 && now - lastImu > 120) {
+    lastImu = now;
+    uint8_t r = imuRot(curRot);
+    if (r == curRot) pendCnt = 0;
+    else if (r == pendRot) { if (++pendCnt >= 4) { curRot = r; pendCnt = 0; if (screen == SCR_KEYPAD) drawKeypad(); else redrawScreen(); } }
+    else { pendRot = r; pendCnt = 1; }
+  }
   if (screen == SCR_WIFI) {
     static uint32_t lastPoll = 0;
     if (now - lastPoll > 250) { lastPoll = now; wifiPollScan(); }

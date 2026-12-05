@@ -28,7 +28,8 @@ struct AppSettings {
   bool sdOk = false;
 
   uint8_t volume = 160;
-  uint8_t rotation = 1;      // M5.Display.setRotation(): 1 = orizzontale dritto (come la Suite), 3 = capovolto
+  uint8_t rotMode = 0;       // 0 = automatica (giroscopio), 1 = orizzontale, 2 = orizzontale capovolta, 3 = verticale
+  String callsign;           // nominativo (chiave CALL, come nella Suite): evidenziato nel decoder CW
   uint8_t stepIdx = 1;       // indice in TUNE_STEPS
   bool autoMode = true;      // modo automatico secondo il segmento di banda
   bool cwDecoder = true;     // decoder CW attivo in modo CW
@@ -78,6 +79,7 @@ static void parseLines(File &f, void (*kv)(const String &, const String &)) {
 static void suiteKV(const String &k, const String &v) {
   if (k == "LANG") { String u = v; u.toUpperCase(); S.suiteEn = (u == "EN"); }
   if (k == "LOC") S.suiteLocator = v;
+  if (k == "CALL" && !S.callsign.length()) S.callsign = v;
   for (int i = 0; i < MAX_WIFI; i++) {
     if (k == String("WIFI") + (i + 1) + "_SSID") S.wifi[i].ssid = v;
     else if (k == String("WIFI") + (i + 1) + "_PASS") S.wifi[i].pass = v;
@@ -92,7 +94,9 @@ static void appKV(const String &k, const String &v) {
   if (k == "LANG") { String u = v; u.toUpperCase(); S.lang = (u == "EN") ? 1 : 0; }
   else if (k == "LOC") S.locator = v;
   else if (k == "VOL") S.volume = (uint8_t)constrain(v.toInt(), 0, 255);
-  else if (k == "ROT") S.rotation = (v.toInt() == 3) ? 3 : 1;
+  else if (k == "ROT") S.rotMode = (v.toInt() == 3) ? 2 : 1;   // chiave delle versioni fino alla 0.4
+  else if (k == "ROTMODE") S.rotMode = (uint8_t)constrain(v.toInt(), 0, 3);
+  else if (k == "CALL") S.callsign = v;
   else if (k == "STEP") S.stepIdx = (uint8_t)constrain(v.toInt(), 0, N_STEPS - 1);
   else if (k == "AUTO") S.autoMode = v.toInt() != 0;
   else if (k == "CWDEC") S.cwDecoder = v.toInt() != 0;
@@ -151,8 +155,8 @@ inline bool settingsSave() {
   f.printf("# TABSdr %s - impostazioni\n", APP_VERSION);
   if (S.lang >= 0) f.printf("LANG=%s\n", S.lang == 1 ? "EN" : "IT");
   if (S.locator.length()) f.printf("LOC=%s\n", S.locator.c_str());
-  f.printf("VOL=%u\nROT=%u\nSTEP=%u\nAUTO=%d\nCWDEC=%d\nBAND=%u\n",
-           S.volume, S.rotation, S.stepIdx, S.autoMode ? 1 : 0, S.cwDecoder ? 1 : 0, S.band);
+  f.printf("VOL=%u\nROTMODE=%u\nSTEP=%u\nAUTO=%d\nCWDEC=%d\nBAND=%u\n",
+           S.volume, S.rotMode, S.stepIdx, S.autoMode ? 1 : 0, S.cwDecoder ? 1 : 0, S.band);
   f.printf("BWSSB=%u\nBWCW=%u\nBWAM=%u\n", S.bwSsb, S.bwCw, S.bwAm);
   f.printf("LASTHOST=%s\nLASTPORT=%u\nLASTNAME=%s\n", S.lastHost.c_str(), S.lastPort, S.lastName.c_str());
   for (int i = 0; i < MAX_WIFI; i++) {
