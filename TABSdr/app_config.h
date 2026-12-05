@@ -86,6 +86,10 @@ static const int BW_AM[]  = { 6000, 9000 };
 static const int CW_PITCHES[] = { 600, 700, 800, 900 };
 #define N_CW_PITCHES (int)(sizeof(CW_PITCHES) / sizeof(CW_PITCHES[0]))
 inline int &cwPitch() { static int v = 800; return v; }
+// "Nota Auto" (v0.7): il decoder cerca da solo la nota in tutta la banda
+// passante e la sintonia si corregge piano piano finche' il segnale cade
+// sulla nota scelta (come lo "zero beat" automatico delle radio).
+inline bool &cwPitchAuto() { static bool v = false; return v; }
 #define CW_PITCH (cwPitch())
 
 // --- Bande HF radioamatoriali (i ricevitori web coprono 0-30 MHz) -----------------

@@ -16,7 +16,7 @@ Progetto di IU1OLR.
 - **Bande** 160–10 m, con memoria di frequenza e modo per ogni banda.
 - **Modi** LSB/USB/CW/AM, con modo AUTO in base al segmento di banda.
 - **Filtri** applicati dal ricevitore remoto: SSB 1,8–3,0 kHz, CW 1000–100 Hz, AM 6/9 kHz.
-- **CW** ricevuto come sulle radio: la frequenza mostrata è quella del segnale, nota regolabile 600/700/800/900 Hz (predefinita 800, adatta all'altoparlante del Tab5).
+- **CW** ricevuto come sulle radio: la frequenza mostrata è quella del segnale, nota regolabile 600/700/800/900 Hz (predefinita 800, adatta all'altoparlante del Tab5) oppure **Auto**: il decoder cerca da solo la nota e la sintonia si corregge fino a portare il segnale sulla nota (zero beat automatico).
 - **Cuffie**: inserendo le cuffie l'altoparlante si spegne da solo; dal tasto in alto si può scegliere Auto / Altoparlante / Cuffie.
 - S-meter e volume con livello audio automatico (niente audio basso o distorto in CW).
 - **Rotazione automatica** col giroscopio (orizzontale, orizzontale capovolto, verticale), oppure fissa dal tasto in alto.

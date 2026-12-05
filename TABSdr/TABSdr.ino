@@ -742,7 +742,9 @@ static void drawCwPanel(bool full) {
     button(B_CWDEC, SW - 340, CW_Y + 8, 170, 44, S.cwDecoder ? "Decoder ON" : "Decoder OFF", S.cwDecoder,
            &fonts::FreeSansBold12pt7b, S.cwDecoder ? Col::OK : Col::DIM);
     button(B_CWCLR, SW - 160, CW_Y + 8, 130, 44, T("Pulisci", "Clear"));
-    char pb[24]; snprintf(pb, sizeof(pb), T("Nota %d", "Pitch %d"), CW_PITCH);
+    char pb[24];
+    if (cwPitchAuto()) snprintf(pb, sizeof(pb), T("Nota Auto", "Pitch Auto"));
+    else snprintf(pb, sizeof(pb), T("Nota %d", "Pitch %d"), CW_PITCH);
     button(B_PITCH, SW - 500, CW_Y + 8, 150, 44, pb, false, &fonts::FreeSansBold12pt7b, mode == M_CW ? Col::TEXT : Col::DIM);
     for (int i = 0; i < cwVis; i++) drawCwLine(i);
   }
@@ -1141,9 +1143,14 @@ static void rxTouch(const TouchDetail &t) {
       case B_CWDEC: S.cwDecoder = !S.cwDecoder; kiwiCwDecodeOn = S.cwDecoder; kiwiCwReset = true; markDirty(); drawCwPanel(true); break;
       case B_CWCLR: cwClear(); drawCwPanel(true); break;
       case B_PITCH: {
-        int k = 0;
-        for (int i = 0; i < N_CW_PITCHES; i++) if (CW_PITCHES[i] == cwPitch()) k = i;
-        cwPitch() = CW_PITCHES[(k + 1) % N_CW_PITCHES];
+        // giro: 600 -> 700 -> 800 -> 900 -> Auto (nota 800) -> 600 ...
+        if (cwPitchAuto()) { cwPitchAuto() = false; cwPitch() = CW_PITCHES[0]; }
+        else {
+          int k = 0;
+          for (int i = 0; i < N_CW_PITCHES; i++) if (CW_PITCHES[i] == cwPitch()) k = i;
+          if (k == N_CW_PITCHES - 1) { cwPitchAuto() = true; cwPitch() = 800; }
+          else cwPitch() = CW_PITCHES[k + 1];
+        }
         applyTuning(); kiwiCwReset = true; markDirty();
         drawCwPanel(true); specForce = true;
         break;
@@ -1752,6 +1759,21 @@ void loop() {
       lastSpec = now;
       drawSpectrum(specForce);
       specForce = false;
+    }
+    // Nota Auto: se il decoder sente bene una nota diversa da quella scelta,
+    // si sposta la sintonia di quanto serve (al massimo ogni 2,5 s, solo con
+    // segnale buono e tasto attivo di recente, a passi di 10 Hz)
+    static uint32_t lastAfc = 0, lastKey = 0;
+    if (kiwiCwKey) lastKey = now;
+    if (mode == M_CW && S.cwDecoder && cwPitchAuto() && kiwiState == KS_RECEIVING && now - lastAfc > 2500 &&
+        now - lastKey < 1500 && kiwiCwSnr > 8.0f && kiwiCwTone > 300.0f) {
+      int delta = (int)lroundf((kiwiCwTone - CW_PITCH) / 10.0f) * 10;
+      if (abs(delta) >= 30 && abs(delta) <= 600) {
+        lastAfc = now;
+        Serial.printf("[cw] nota auto: segnale a %.0f Hz, sposto la sintonia di %+d Hz\n", (float)kiwiCwTone, delta);
+        long hz = lroundf(freqKhz * 1000.0f) + delta;
+        setFreq(hz / 1000.0f);
+      }
     }
     char buf[64];
     int n = kiwiCwRead(buf, sizeof(buf));

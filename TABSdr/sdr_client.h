@@ -238,7 +238,7 @@ static int16_t cwOut[3000];
 static inline void cwBegin() {
   cwDecim.begin(3, 24000.0f);
   cwDec.begin(8000.0f, (float)CW_PITCH, 20);
-  cwDec.setToneMode(cwdec::Decoder::TONE_NEAR);
+  cwDec.setToneMode(cwPitchAuto() ? cwdec::Decoder::TONE_AUTO : cwdec::Decoder::TONE_NEAR);
 }
 
 static inline void cwFeed(const int16_t *pcm, int n) {
