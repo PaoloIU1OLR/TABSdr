@@ -342,13 +342,16 @@ static void freqEntered(const char *s) {
 // ----------------------------------------------------------------------------
 // Geometria (1280x720 orizzontale)
 static const int TOP_H = 64;
-static const int SP_X = 20, SP_Y = 70, SP_W = 1130, SP_H = 130;   // spettro
-static const int FQ_Y = 208, FQ_H = 128;
+static const int SP_X = 20, SP_Y = 70, SP_W = 1130, SP_H = 200;   // spettro + waterfall
+static const int SP_SPEC_H = 80;                 // altezza del grafico dello spettro
+static const int SP_SCALE_H = 18;                // riga della scala (frequenze)
+static const int SP_WF_H = SP_H - SP_SPEC_H - SP_SCALE_H;   // righe di waterfall
+static const int FQ_Y = 278, FQ_H = 110;
 static const int FQ_X = 280, FQ_W = 720;          // area frequenza (sprite)
-static const int SM_Y = 344, SM_H = 44;           // S-meter
-static const int BAND_Y = 396, BAND_H = 70;
-static const int MODE_Y = 474, MODE_H = 70;
-static const int CW_Y = 552;
+static const int SM_Y = 396, SM_H = 40;           // S-meter
+static const int BAND_Y = 444, BAND_H = 62;
+static const int MODE_Y = 514, MODE_H = 62;
+static const int CW_Y = 584;
 
 static M5Canvas freqSpr(&M5.Display);
 static bool freqSprOk = false;
@@ -389,10 +392,10 @@ static void drawFreq() {
   g->fillRect(ox, oy, FQ_W, FQ_H, Col::BG);
   g->drawRoundRect(ox, oy, FQ_W, FQ_H, 14, Col::BORDER);
   g->setFont(&fonts::Font7);
-  g->setTextSize(1.6f);
+  g->setTextSize(1.4f);
   g->setTextDatum(textdatum_t::middle_center);
   g->setTextColor(Col::FREQ, Col::BG);
-  g->drawString(mhz, ox + FQ_W / 2, oy + 50);
+  g->drawString(mhz, ox + FQ_W / 2, oy + 42);
   g->setFont(&fonts::FreeSansBold12pt7b);
   g->setTextSize(1);
   g->setTextDatum(textdatum_t::bottom_left);
@@ -465,7 +468,7 @@ static void drawModeRow() {
 }
 
 // --- pannello decoder CW ---
-#define CW_LINES 3
+#define CW_LINES 2
 #define CW_COLS 84
 static char cwLines[CW_LINES][CW_COLS + 1];
 static int cwCol = 0;
@@ -541,26 +544,67 @@ static int passbandCenterHz() {
   return 0;
 }
 
+// Tavolozza del waterfall: nero -> blu -> azzurro -> giallo -> rosso -> bianco
+static uint16_t wfLut[256];
+static void wfInitLut() {
+  struct { int v; uint8_t r, g, b; } st[] = { {0, 0, 0, 0}, {60, 0, 0, 90}, {110, 0, 90, 200}, {150, 0, 200, 200},
+                                               {190, 230, 220, 0}, {225, 255, 60, 0}, {255, 255, 255, 255} };
+  for (int i = 0; i < 256; i++) {
+    int k = 0; while (k < 5 && i > st[k + 1].v) k++;
+    float t = (float)(i - st[k].v) / (st[k + 1].v - st[k].v);
+    uint8_t r = st[k].r + t * (st[k + 1].r - st[k].r), g = st[k].g + t * (st[k + 1].g - st[k].g), b = st[k].b + t * (st[k + 1].b - st[k].b);
+    wfLut[i] = lgfx::color565(r, g, b);
+  }
+}
+
+static M5Canvas wfSpr(&M5.Display);   // storico del waterfall (scorre verso il basso)
+static bool wfSprOk = false;
+static uint32_t wfRowSeq = 0;
+static float wfRowCf = -1, wfRowSpan = -1;
+
+// Aggiunge una riga al waterfall con il quadro piu' recente. Se cambiano
+// centro o zoom lo storico non e' piu' allineato: si ricomincia da vuoto.
+static void wfAddRow() {
+  if (!wfSprOk || !kiwiWfAvailable || kiwiWfCount <= 0) return;
+  float cf = kiwiWfCenterKhz, span = kiwiWfSpanKhz;
+  if (cf != wfRowCf || span != wfRowSpan) { wfSpr.fillSprite(TFT_BLACK); wfRowCf = cf; wfRowSpan = span; }
+  wfSpr.scroll(0, 1);
+  int cnt = kiwiWfCount;
+  for (int x = 0; x < SP_W; x++) {
+    int b0 = x * cnt / SP_W, b1 = (x + 1) * cnt / SP_W;
+    if (b1 <= b0) b1 = b0 + 1;
+    int v = 0;
+    for (int b = b0; b < b1 && b < cnt; b++) if (kiwiWfBins[b] > v) v = kiwiWfBins[b];
+    float db = v - 255.0f;
+    int idx = (int)((db - SP_DB_MIN) / (SP_DB_MAX - SP_DB_MIN) * 255.0f);
+    if (idx < 0) idx = 0;
+    if (idx > 255) idx = 255;
+    wfSpr.drawPixel(x, 0, wfLut[idx]);
+  }
+}
+
 static void drawSpectrum(bool force) {
   if (!specSprOk) return;
   uint32_t seq = kiwiWfSeq;
-  if (!force && seq == specSeqDrawn) return;
+  if (seq != wfRowSeq) { wfRowSeq = seq; wfAddRow(); }
+  else if (!force) return;
   specSeqDrawn = seq;
+  uint32_t t0 = millis();
   M5Canvas &g = specSpr;
-  const int w = SP_W, h = SP_H, plotH = h - 22;
+  const int w = SP_W, plotH = SP_SPEC_H;
   g.fillSprite(Col::BG);
   float span = kiwiWfSpanKhz, cf = kiwiWfCenterKhz;
   bool have = kiwiWfAvailable && kiwiWfCount > 0 && span > 0;
-  // banda passante
-  if (have) {
+  int x1 = 0, x2 = 0, xc = -1;
+  if (have) {   // banda passante
     int bw = currentBw(), pc = passbandCenterHz();
     float lo = freqKhz + (pc - bw / 2) / 1000.0f, hi = freqKhz + (pc + bw / 2) / 1000.0f;
-    int x1 = (int)((lo - (cf - span / 2)) / span * w), x2 = (int)((hi - (cf - span / 2)) / span * w);
+    x1 = (int)((lo - (cf - span / 2)) / span * w); x2 = (int)((hi - (cf - span / 2)) / span * w);
     if (x2 - x1 < 2) x2 = x1 + 2;
     g.fillRect(x1, 0, x2 - x1, plotH, Col::ACCENT_D);
+    xc = (int)((freqKhz - (cf - span / 2)) / span * w);
   }
-  // griglia ogni 20 dB
-  for (float db = -120; db <= SP_DB_MAX; db += 20) {
+  for (float db = -120; db <= SP_DB_MAX; db += 20) {   // griglia ogni 20 dB
     int y = plotH - (int)((db - SP_DB_MIN) / (SP_DB_MAX - SP_DB_MIN) * plotH);
     g.drawFastHLine(0, y, w, Col::PANEL2);
   }
@@ -581,28 +625,37 @@ static void drawSpectrum(bool force) {
       if (prevY >= 0) g.drawLine(x - 1, prevY, x, y, Col::OK); else g.drawPixel(x, y, Col::OK);
       prevY = y;
     }
-    // frequenza sintonizzata
-    int xc = (int)((freqKhz - (cf - span / 2)) / span * w);
-    g.drawFastVLine(xc, 0, plotH, Col::ERR);
-    // scala sotto
-    char l[24], r[24], m[32];
+    g.drawFastVLine(xc, 0, plotH, Col::ERR);   // frequenza sintonizzata
+    char l[24], r[24], m[48];
     snprintf(l, sizeof(l), "%.1f", cf - span / 2);
     snprintf(r, sizeof(r), "%.1f", cf + span / 2);
     if (span >= 10) snprintf(m, sizeof(m), T("span %.0f kHz  -  tocca un segnale", "span %.0f kHz  -  tap a signal"), span);
     else snprintf(m, sizeof(m), T("span %.1f kHz  -  tocca un segnale", "span %.1f kHz  -  tap a signal"), span);
     g.setFont(&fonts::FreeSans9pt7b); g.setTextSize(1);
     g.setTextColor(Col::DIM, Col::BG);
-    g.setTextDatum(textdatum_t::bottom_left);   g.drawString(l, 2, h - 1);
-    g.setTextDatum(textdatum_t::bottom_right);  g.drawString(r, w - 2, h - 1);
-    g.setTextDatum(textdatum_t::bottom_center); g.drawString(m, w / 2, h - 1);
+    int ty = plotH + SP_SCALE_H - 1;
+    g.setTextDatum(textdatum_t::bottom_left);   g.drawString(l, 2, ty);
+    g.setTextDatum(textdatum_t::bottom_right);  g.drawString(r, w - 2, ty);
+    g.setTextDatum(textdatum_t::bottom_center); g.drawString(m, w / 2, ty);
   } else {
     g.setFont(&fonts::FreeSans12pt7b); g.setTextSize(1);
     g.setTextColor(Col::DIM, Col::BG);
     g.setTextDatum(textdatum_t::middle_center);
-    g.drawString(kiwiState == KS_RECEIVING ? T("Spettro in arrivo...", "Waiting for spectrum...") : T("Spettro: non connesso", "Spectrum: not connected"), w / 2, h / 2);
+    g.drawString(kiwiState == KS_RECEIVING ? T("Spettro in arrivo...", "Waiting for spectrum...") : T("Spettro: non connesso", "Spectrum: not connected"), w / 2, SP_H / 2);
   }
   g.drawRect(0, 0, w, plotH + 1, Col::BORDER);
+  // waterfall sotto la scala, con i bordi della banda passante
+  if (wfSprOk) {
+    wfSpr.pushSprite(&g, 0, plotH + SP_SCALE_H);
+    if (have) {
+      int yw = plotH + SP_SCALE_H;
+      g.drawFastVLine(x1, yw, SP_WF_H, Col::ACCENT);
+      g.drawFastVLine(x2, yw, SP_WF_H, Col::ACCENT);
+    }
+  }
   specSpr.pushSprite(SP_X, SP_Y);
+  static int perfLeft = 5;
+  if (perfLeft > 0) { perfLeft--; Serial.printf("[perf] spettro+waterfall disegnati in %lu ms\n", (unsigned long)(millis() - t0)); }
 }
 
 static void spectrumTap(int x) {
@@ -617,8 +670,8 @@ static void spectrumTap(int x) {
 
 static void drawZoomButtons() {
   int x = SP_X + SP_W + 10, w = SW - 20 - x;
-  button(B_ZOOM_IN,  x, SP_Y,      w, 56, "+", false, &fonts::FreeSansBold18pt7b);
-  button(B_ZOOM_OUT, x, SP_Y + 64, w, 56, "-", false, &fonts::FreeSansBold18pt7b);
+  button(B_ZOOM_IN,  x, SP_Y,       w, 94, "+", false, &fonts::FreeSansBold24pt7b);
+  button(B_ZOOM_OUT, x, SP_Y + 106, w, 94, "-", false, &fonts::FreeSansBold24pt7b);
 }
 
 static void drawRx() {
@@ -865,8 +918,10 @@ static void drawList() {
       const PubRx &r = pub[tabIdx[i]];
       name = r.name; host = r.host; port = r.port; loc = r.loc;
       float d = tabDist[i];
-      if (!isnan(d)) snprintf(inf, sizeof(inf), "%u/%u  %d km", r.users, r.umax, (int)d);
-      else snprintf(inf, sizeof(inf), "%u/%u", r.users, r.umax);
+      char us[16];
+      if (r.umax) snprintf(us, sizeof(us), "%u/%u", r.users, r.umax); else snprintf(us, sizeof(us), "?");
+      if (!isnan(d)) snprintf(inf, sizeof(inf), "%s  %d km", us, (int)d);
+      else snprintf(inf, sizeof(inf), "%s", us);
     }
     int yy = ry + (i - first) * (rh + 6);
     int wRow = (listTab == TAB_FAV) ? rw - 120 : rw;
@@ -1165,7 +1220,7 @@ void setup() {
   SW = D.width(); SH = D.height();
   drawSplash();
   if (!S.sdOk) splashStatus(T("SD non trovata: impostazioni di default", "No SD card: default settings"), Col::ERR);
-  pubLoadCache();   // elenco ricevitori dell'ultima volta (se c'e')
+  if (pubLoadCache() == 0) pubLoadBuiltin();   // elenco dell'ultima volta, o quello di scorta
   delay(600);
 
   freqSpr.setColorDepth(16);
@@ -1174,6 +1229,11 @@ void setup() {
   specSpr.setColorDepth(16);
   specSpr.setPsram(true);
   specSprOk = specSpr.createSprite(SP_W, SP_H) != nullptr;
+  wfSpr.setColorDepth(16);
+  wfSpr.setPsram(true);
+  wfSprOk = wfSpr.createSprite(SP_W, SP_WF_H) != nullptr;
+  if (wfSprOk) wfSpr.fillSprite(TFT_BLACK);
+  wfInitLut();
 
   M5.Speaker.begin();
   M5.Speaker.setVolume(S.volume);

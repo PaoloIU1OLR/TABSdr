@@ -1,14 +1,16 @@
 // TABSdr - rx_list.h
-// Elenco pubblico dei ricevitori KiwiSDR, scaricato da http://kiwisdr.com/public/
-// (la stessa pagina da cui rx.linkfanel.net costruisce la sua mappa).
-// Formato della pagina (vedi kiwisdr_com-parse del progetto "dyatlov"):
-//   <div class='cl-info'>
-//   <!-- name=... -->  <!-- users=2 -->  <!-- users_max=4 -->
-//   <!-- loc=... -->   <!-- gps=(45.07, 7.68) -->  <!-- offline=no --> ...
-//   ...>http://host:8073</a>
-// La pagina e' grande (centinaia di ricevitori): si legge riga per riga senza
-// tenerla in memoria, e si salva solo il riassunto su SD (/kiwisdr_list.txt),
-// cosi' all'avvio successivo l'elenco c'e' anche prima di riscaricarlo.
+// Elenco pubblico dei ricevitori web. Si scarica dal file dati della mappa
+// pubblica rx.linkfanel.net (progetto open source "dyatlov"), che lo
+// rigenera ogni 30 minuti e lo pubblica apposta per essere letto dalle mappe.
+// (La pagina originale dell'elenco ora ha una schermata anti-automazione: non
+// la si usa e non la si aggira.) Formato, un campo per riga:
+//   var ... = [ {  "name":"...",  "users":"2",  "users_max":"8",
+//                  "gps":"(45.07, 7.68)",  "loc":"...",  "offline":"no",
+//                  "status":"active",  "bands":"0-30000000",
+//                  "url":"http://host:8073"  }, ... ];
+// Il file e' grande (~900 KB): si legge riga per riga senza tenerlo in
+// memoria e si salva solo il riassunto su SD (/tabsdr_list.txt). Si scarica
+// solo quando l'utente lo chiede (o la prima volta), mai in automatico.
 
 #pragma once
 #include <Arduino.h>
@@ -21,7 +23,7 @@
 
 #define PUB_MAX 1500
 #define PUB_CACHE "/tabsdr_list.txt"
-#define PUB_URL "http://kiwisdr.com/public/"
+#define PUB_URL "http://rx.linkfanel.net/kiwisdr_com.js"
 
 struct PubRx {
   char name[56];
@@ -136,7 +138,51 @@ inline int pubLoadCache() {
   return pubCount;
 }
 
-// --- download e lettura della pagina ------------------------------------------
+// --- elenco di scorta, incluso nel firmware -------------------------------------
+// Ricevitori italiani presi dall'elenco pubblico il 05/12/2026: servono finche'
+// l'elenco non e' stato scaricato almeno una volta (o senza internet per il
+// download). Utenti a 0: il numero vero si vede solo nell'elenco scaricato.
+struct BuiltinRx { const char *name, *host; uint16_t port; float lat, lon; const char *loc; };
+static const BuiltinRx BUILTIN_RX[] = {
+  { "ARI Isola d'Ischia M.te Epomeo", "82.85.225.234", 8073, 40.730f, 13.902f, "Ischia, Italy" },
+  { "KiwiSDR Alvito (solare)", "iz6198swl.proxy.kiwisdr.com", 80, 41.695f, 13.759f, "Alvito, Italy" },
+  { "IZ0INA Roma", "kiwisdr-iz0ina.ns0.it", 8073, 41.911f, 12.575f, "Rome, Italy" },
+  { "IK8SUT Salerno", "21443.proxy.kiwisdr.com", 80, 40.688f, 14.771f, "Salerno, Italy" },
+  { "IZ3EAW Padova", "iz3eaw.ddns.net", 8073, 45.363f, 11.937f, "Padova, Italy" },
+  { "IW3HBX Noale", "sdr1.iw3hbx.uk", 80, 45.549f, 12.063f, "Noale, Italy" },
+  { "I1FQH Casale Monferrato", "i1fqh.proxy.kiwisdr.com", 80, 45.130f, 8.470f, "Conzano, Italy" },
+  { "IK1YRA Lago di Viverone", "21262.proxy.kiwisdr.com", 80, 45.430f, 8.060f, "Viverone, Italy" },
+  { "I1CRA/IZ1GLG Cassine", "kiwisdr.briata.org", 8073, 44.779f, 8.531f, "Cassine, Italy" },
+  { "Milano SDR", "milano1602.dyndns.org", 8073, 45.480f, 9.186f, "Milano, Italy" },
+  { "IW2KPL Bergamo", "www.dxcluster.world", 8073, 45.690f, 9.660f, "Bergamo, Italy" },
+  { "IK2BIY Botticino", "ik2biy.proxy.kiwisdr.com", 80, 45.709f, 10.213f, "Brescia, Italy" },
+  { "IK4MTC Collecchio", "21887.proxy.kiwisdr.com", 80, 44.740f, 10.190f, "Collecchio, Italy" },
+  { "I0080PR Parma Nord", "21882.proxy.kiwisdr.com", 80, 44.810f, 10.270f, "Parma, Italy" },
+  { "IV3HZR Muggia 1", "21699.proxy.kiwisdr.com", 80, 45.610f, 13.740f, "Muggia, Italy" },
+  { "IV3HZR Muggia 2", "93.43.217.147", 8075, 45.610f, 13.740f, "Muggia, Italy" },
+  { "IZ6BYY Martinsicuro", "iz6byy.k1fm.us", 80, 42.880f, 13.894f, "Martinsicuro, Italy" },
+  { "San Benedetto del Tronto", "fabrys.proxy.kiwisdr.com", 80, 42.980f, 13.870f, "San Benedetto, Italy" },
+  { "Cagliari 1HS1322", "sergiocorda.synology.me", 28073, 39.224f, 9.134f, "Cagliari, Italy" },
+  { "San Marino", "22416.proxy.kiwisdr.com", 80, 43.938f, 12.445f, "San Marino" },
+};
+#define N_BUILTIN_RX (int)(sizeof(BUILTIN_RX) / sizeof(BUILTIN_RX[0]))
+
+inline void pubLoadBuiltin() {
+  if (!pubAlloc()) return;
+  pubCount = 0;
+  for (int i = 0; i < N_BUILTIN_RX && i < PUB_MAX; i++) {
+    PubRx &r = pub[pubCount++];
+    memset(&r, 0, sizeof(r));
+    strlcpy(r.name, BUILTIN_RX[i].name, sizeof(r.name));
+    strlcpy(r.host, BUILTIN_RX[i].host, sizeof(r.host));
+    r.port = BUILTIN_RX[i].port;
+    r.lat = BUILTIN_RX[i].lat; r.lon = BUILTIN_RX[i].lon;
+    r.users = 0; r.umax = 0;
+    strlcpy(r.loc, BUILTIN_RX[i].loc, sizeof(r.loc));
+  }
+}
+
+// --- download e lettura dell'elenco ---------------------------------------------
 static void htmlUnescape(char *s) {
   static const struct { const char *e; char c; } E[] = { {"&amp;", '&'}, {"&lt;", '<'}, {"&gt;", '>'}, {"&quot;", '"'}, {"&#39;", '\''}, {"&apos;", '\''} };
   char *w = s;
@@ -158,7 +204,7 @@ static bool parseRxUrl(const char *u, char *host, size_t hsz, uint16_t &port) {
   host[i] = 0;
   if (!i) return false;
   if (*p == ':') port = (uint16_t)atoi(p + 1);
-  else port = https ? 443 : 8073;
+  else port = https ? 443 : 80;   // nell'elenco, senza porta = porta standard http
   return port != 0 && !https;   // i Kiwi via https non sono gestiti dal client a socket grezzo
 }
 
@@ -205,6 +251,7 @@ inline int pubDownload(void (*progress)(int)) {
   bool inEntry = false, skip = false;
   PubRx cur;
   char line[640];
+  long bandLo = -1, bandHi = -1;
   uint32_t lastData = millis();
   while ((http.connected() || st->available()) && (total < 0 || readBytes < total) && n < PUB_MAX) {
     if (!st->available()) {
@@ -216,41 +263,44 @@ inline int pubDownload(void (*progress)(int)) {
     int len = st->readBytesUntil('\n', line, sizeof(line) - 1);
     readBytes += len + 1;
     line[len] = 0;
-    if (strstr(line, "<div class='cl-info'>")) {
-      inEntry = true; skip = false;
+    char *p = line;
+    while (*p == ' ' || *p == '\t') p++;
+    if (p[0] == '{') {   // inizio ricevitore
+      inEntry = true; skip = false; bandLo = bandHi = -1;
       memset(&cur, 0, sizeof(cur));
       cur.lat = NAN; cur.lon = NAN; cur.umax = 4;
       continue;
     }
     if (!inEntry) continue;
-    char *c = strstr(line, "<!-- ");
-    if (c) {
-      char *eq = strchr(c + 5, '=');
-      char *end = strstr(c, " -->");
-      if (eq && end && eq < end) {
-        *eq = 0; *end = 0;
-        const char *key = c + 5, *val = eq + 1;
-        if (!strcmp(key, "name")) { strlcpy(cur.name, val, sizeof(cur.name)); htmlUnescape(cur.name); pubSanitize(cur.name); }
-        else if (!strcmp(key, "users")) cur.users = (uint8_t)atoi(val);
-        else if (!strcmp(key, "users_max")) cur.umax = (uint8_t)atoi(val);
-        else if (!strcmp(key, "loc")) { strlcpy(cur.loc, val, sizeof(cur.loc)); htmlUnescape(cur.loc); pubSanitize(cur.loc); }
-        else if (!strcmp(key, "gps")) { float a, b; if (sscanf(val, " (%f, %f)", &a, &b) == 2 || sscanf(val, "%f %f", &a, &b) == 2) { cur.lat = a; cur.lon = b; } }
-        else if (!strcmp(key, "offline")) { if (!strcmp(val, "yes")) skip = true; }
-        else if (!strcmp(key, "status")) { if (!strcmp(val, "offline") || !strcmp(val, "inactive")) skip = true; }
-      }
-      continue;
-    }
-    char *a = strstr(line, "</a>");
-    if (a) {
-      *a = 0;
-      char *gt = strrchr(line, '>');
-      if (gt && !skip && parseRxUrl(gt + 1, cur.host, sizeof(cur.host), cur.port)) {
+    if (p[0] == '}') {   // fine ricevitore
+      inEntry = false;
+      if (bandLo >= 0 && bandHi - bandLo < 5000000) skip = true;   // non copre l'HF
+      if (!skip && cur.host[0]) {
         if (!cur.name[0]) strlcpy(cur.name, cur.host, sizeof(cur.name));
         pub[n++] = cur;
         if (progress && (n % 25) == 0) progress(n);
       }
-      inEntry = false;
+      continue;
     }
+    // "chiave":"valore",
+    if (p[0] != '"') continue;
+    char *kEnd = strstr(p + 1, "\":\"");
+    if (!kEnd) continue;
+    *kEnd = 0;
+    const char *key = p + 1;
+    char *val = kEnd + 3;
+    char *vEnd = strrchr(val, '"');
+    if (!vEnd) continue;
+    *vEnd = 0;
+    if (!strcmp(key, "name")) { strlcpy(cur.name, val, sizeof(cur.name)); pubSanitize(cur.name); }
+    else if (!strcmp(key, "users")) cur.users = (uint8_t)atoi(val);
+    else if (!strcmp(key, "users_max")) cur.umax = (uint8_t)atoi(val);
+    else if (!strcmp(key, "loc")) { strlcpy(cur.loc, val, sizeof(cur.loc)); pubSanitize(cur.loc); }
+    else if (!strcmp(key, "gps")) { float a, b; if (sscanf(val, " (%f, %f)", &a, &b) == 2 || sscanf(val, "%f %f", &a, &b) == 2) { cur.lat = a; cur.lon = b; } }
+    else if (!strcmp(key, "offline")) { if (!strcmp(val, "yes")) skip = true; }
+    else if (!strcmp(key, "status")) { if (strcmp(val, "active") != 0) skip = true; }
+    else if (!strcmp(key, "bands")) { sscanf(val, "%ld-%ld", &bandLo, &bandHi); }
+    else if (!strcmp(key, "url")) { if (!parseRxUrl(val, cur.host, sizeof(cur.host), cur.port)) skip = true; }
   }
   http.end();
   Serial.printf("[list] %d ricevitori letti\n", n);
@@ -258,7 +308,8 @@ inline int pubDownload(void (*progress)(int)) {
     pubCount = n;
     pubSaveCache();
   } else {
-    pubLoadCache();   // l'array e' stato sovrascritto in parte: si ricarica la cache
+    // l'array e' stato sovrascritto in parte: si ricarica la cache (o la scorta)
+    if (pubLoadCache() == 0) pubLoadBuiltin();
   }
   return n;
 }

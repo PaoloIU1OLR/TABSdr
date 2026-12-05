@@ -10,8 +10,8 @@ Progetto di IU1OLR.
 
 ## Funzioni (v0.4)
 - **WiFi**: pagina con ricerca automatica delle reti; si tocca la rete, si scrive la password e viene salvata in `/tabsdr.txt` sulla SD (stessa sintassi `WIFIn_SSID`/`WIFIn_PASS` della OLR Suite). Usa anche le reti già salvate dalla OLR Suite (`/suite_config.txt`), senza modificare quel file.
-- **Ricevitori**: elenco pubblico scaricato da internet e salvato su SD. Schede Preferiti, Vicini (dal locatore QTH), Italia, Europa, Nord e Sud America, Asia, Oceania, Africa, con utenti collegati e distanza. Inserimento manuale `host:porta`.
-- **Spettro** sopra la frequenza: banda passante evidenziata, zoom +/−, si tocca un segnale per sintonizzarlo.
+- **Ricevitori**: elenco pubblico scaricato su richiesta dal file dati della mappa [rx.linkfanel.net](http://rx.linkfanel.net) e salvato su SD; circa 20 ricevitori italiani sono già inclusi nel firmware, così l'elenco non è mai vuoto. Schede Preferiti, Vicini (dal locatore QTH), Italia, Europa, Nord e Sud America, Asia, Oceania, Africa, con utenti collegati e distanza. Inserimento manuale `host:porta`.
+- **Spettro e waterfall** sopra la frequenza: banda passante evidenziata, zoom +/−, si tocca un segnale per sintonizzarlo.
 - **Frequenza**: si trascina col dito per sintonizzare, si tocca per scriverla in kHz; frecce `<` `>` `<<` `>>`; passo da 10 Hz a 5 kHz.
 - **Bande** 160–10 m, con memoria di frequenza e modo per ogni banda.
 - **Modi** LSB/USB/CW/AM, con modo AUTO in base al segmento di banda.
@@ -45,8 +45,8 @@ Project by IU1OLR.
 
 ### Features (v0.4)
 - **WiFi** page with automatic scan; tap a network, type the password, saved in `/tabsdr.txt`. Networks saved by OLR Suite (`/suite_config.txt`) are used too, never modified.
-- **Receivers**: public list downloaded from the internet and cached on SD. Tabs: Favourites, Nearby (from your QTH locator), Italy, Europe, N/S America, Asia, Oceania, Africa, with users and distance. Manual `host:port` entry.
-- **Spectrum** above the frequency: passband shown, zoom +/−, tap a signal to tune it.
+- **Receivers**: public list downloaded on request from the data file of the [rx.linkfanel.net](http://rx.linkfanel.net) map and cached on SD; about 20 Italian receivers are built into the firmware. Tabs: Favourites, Nearby (from your QTH locator), Italy, Europe, N/S America, Asia, Oceania, Africa, with users and distance. Manual `host:port` entry.
+- **Spectrum and waterfall** above the frequency: passband shown, zoom +/−, tap a signal to tune it.
 - **Frequency**: drag to tune, tap to type it in kHz; 10 Hz – 5 kHz steps.
 - **Bands** 160–10 m with per-band memory; LSB/USB/CW/AM with AUTO mode; receiver-side filters.
 - S-meter, volume, 180° rotation, **CW decoder**, Italian/English interface.
